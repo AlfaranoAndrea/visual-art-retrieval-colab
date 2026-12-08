@@ -1,6 +1,9 @@
 """
-vase_lab.py — Clean utilities, exact tie-equivariant evaluator, and interactive widgets
+vase_lab.py — Clean utilities, exact tie-equivariant evaluator, and Colab-native widgets
 for the "Visual Art Information Retrieval — Full 250-Vase Hands-On Lab" Colab notebook.
+
+All interactive widgets use `widgets.HTML()` (zero `widgets.Output()` nesting),
+ensuring 100% reliable, instant, flicker-free rendering in Google Colab.
 """
 from __future__ import annotations
 
@@ -11,15 +14,13 @@ import math
 import sqlite3
 import time
 import zipfile
-from collections import defaultdict
 from pathlib import Path
 
 import ipywidgets as widgets
 import numpy as np
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
-from IPython.display import HTML, clear_output, display
+from IPython.display import display
 from PIL import Image, ImageDraw
 
 # Module-level state populated by setup()
@@ -85,7 +86,8 @@ def img_data_uri(stem: str, max_px: int = 240) -> str:
     return _B64_CACHE[key]
 
 
-def render_vase_grid(items, gold_set=None, cols: int = 5, title: str = "", subtitle: str = "") -> HTML:
+def render_vase_grid_html(items, gold_set=None, cols: int = 5, title: str = "", subtitle: str = "") -> str:
+    """Return raw HTML string for a crisp vase photo gallery (used inside widgets.HTML)."""
     cards = []
     for it in items:
         st = it["stem"]
@@ -102,19 +104,33 @@ def render_vase_grid(items, gold_set=None, cols: int = 5, title: str = "", subti
             else ""
         )
         note_txt = f"<div style='font-size:11px;color:#334155;margin-top:2px;'>{it['note']}</div>" if it.get("note") else ""
-        uri = img_data_uri(st, 240)
+        uri = img_data_uri(st, 220)
         cards.append(
             f"<div style='border:2px solid {border};background:{bg};border-radius:10px;padding:6px;display:flex;flex-direction:column;'>"
             f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:12px;'>{badge}{sc_txt}</div>"
-            f"<div style='height:150px;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:6px;overflow:hidden;'>"
-            f"<img src='{uri}' style='max-height:150px;max-width:100%;object-fit:contain;'/></div>"
+            f"<div style='height:145px;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:6px;overflow:hidden;'>"
+            f"<img src='{uri}' style='max-height:145px;max-width:100%;object-fit:contain;'/></div>"
             f"<div style='font-size:11px;font-weight:600;margin-top:5px;word-break:break-all;color:#0f172a;'>{short_name(st)}</div>"
             f"{note_txt}</div>"
         )
-    hdr = f"<h4 style='margin:0 0 4px 0;'>{title}</h4>" if title else ""
+    hdr = f"<h4 style='margin:10px 0 4px 0;color:#0f172a;'>{title}</h4>" if title else ""
     sub = f"<div style='color:#475569;font-size:13px;margin-bottom:8px;'>{subtitle}</div>" if subtitle else ""
     grid = f"<div style='display:grid;grid-template-columns:repeat({cols}, minmax(0, 1fr));gap:10px;'>{''.join(cards)}</div>"
-    return HTML(f"<div style='font-family:system-ui,sans-serif;'>{hdr}{sub}{grid}</div>")
+    return f"<div style='font-family:system-ui,sans-serif;'>{hdr}{sub}{grid}</div>"
+
+
+def _df_to_styled_html(df: pd.DataFrame, max_rows: int = 8) -> str:
+    if len(df) == 0:
+        return ""
+    tbl = df.head(max_rows).to_html(index=False, border=0)
+    return (
+        "<div style='overflow-x:auto;margin-top:8px;font-size:12px;'>"
+        "<style>.vlab-tbl table{border-collapse:collapse;width:100%;font-family:system-ui,sans-serif;}"
+        ".vlab-tbl th{background:#1e293b;color:#f8fafc;padding:6px 8px;text-align:left;}"
+        ".vlab-tbl td{padding:5px 8px;border-bottom:1px solid #e2e8f0;color:#0f172a;}"
+        ".vlab-tbl tr:nth-child(even){background:#f8fafc;}</style>"
+        f"<div class='vlab-tbl'>{tbl}</div></div>"
+    )
 
 
 # ==============================================================================
@@ -185,15 +201,17 @@ def eval_ranking_exact(ranked_pairs, gold_set) -> dict[str, float]:
 
 
 # ==============================================================================
-# INTERACTIVE WIDGETS
+# COLAB-NATIVE INTERACTIVE WIDGETS (100% widgets.HTML — ZERO widgets.Output!)
 # ==============================================================================
 def show_challenge_explorer() -> None:
     """Ch. 1: Interactive Positive (✅) vs. Hard Negative (❌) Explorer."""
-    w_q = widgets.ToggleButtons(
+    w_q = widgets.Dropdown(
         options=[(QUERIES[q]["title"], q) for q in ["q1", "q2", "q4", "q9", "q10"]],
+        value="q2",
         description="Challenge:",
+        layout=widgets.Layout(width="380px"),
     )
-    out = widgets.Output()
+    view = widgets.HTML()
 
     def _render(_=None):
         q = w_q.value
@@ -204,54 +222,63 @@ def show_challenge_explorer() -> None:
             {"stem": st, "rank": i + 1, "note": "CLIP Top Miss (Hard Negative)"}
             for i, st in enumerate([s for s, _ in clip_rk if s not in gold][:5])
         ]
-        with out:
-            clear_output(wait=True)
-            display(HTML(f"<b>Query:</b> {QUERIES[q]['query']}<br><b>Criteria:</b> {QUERIES[q]['criteria']}"))
-            display(render_vase_grid(pos_items, gold_set=gold, cols=5, title=f"Verified Positives (showing {len(pos_items)} of P={len(gold)})"))
-            display(render_vase_grid(neg_items, gold_set=gold, cols=5, title="Real Hard Negatives (Top-Ranked CLIP False Positives)"))
+        hdr = (
+            f"<div style='background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;margin:8px 0;font-family:system-ui;font-size:13px;color:#0f172a;'>"
+            f"<b>Query:</b> {QUERIES[q]['query']}<br><b>Criteria:</b> {QUERIES[q]['criteria']}</div>"
+        )
+        view.value = (
+            hdr
+            + render_vase_grid_html(pos_items, gold_set=gold, cols=5, title=f"Verified Positives (showing {len(pos_items)} of P={len(gold)})")
+            + render_vase_grid_html(neg_items, gold_set=gold, cols=5, title="Real Hard Negatives (Top-Ranked CLIP False Positives)")
+        )
 
     w_q.observe(_render, names="value")
-    display(widgets.VBox([w_q, out]))
     _render()
+    display(widgets.VBox([w_q, view]))
 
 
 def show_tie_trap_simulator() -> None:
-    """Ch. 2: Interactive Plotly Tie-Breaking Trap Simulator."""
-    w_tie = widgets.IntSlider(value=40, min=5, max=150, step=5, description="Tied Vases:")
-    w_pos = widgets.IntSlider(value=3, min=1, max=10, step=1, description="Positives:")
-    out = widgets.Output()
+    """Ch. 2: Instant Interactive Tie-Breaking Trap Simulator (pure HTML/SVG — zero Output flakiness!)."""
+    w_tie = widgets.IntSlider(value=40, min=5, max=150, step=5, description="Tied Vases:", continuous_update=True)
+    w_pos = widgets.IntSlider(value=3, min=1, max=10, step=1, description="Positives:", continuous_update=True)
+    view = widgets.HTML()
 
-    def _plot(_=None):
-        m, c = w_tie.value, min(w_pos.value, w_tie.value)
+    def _render(_=None):
+        m = w_tie.value
+        c = min(w_pos.value, m)
         opt_ap = float(np.mean([k / k for k in range(1, c + 1)]))
         pess_ap = float(np.mean([k / (m - c + k) for k in range(1, c + 1)]))
         fake = [(f"p_{i}", 1.0) for i in range(c)] + [(f"n_{i}", 1.0) for i in range(m - c)]
         exact_ap = eval_ranking_exact(fake, {f"p_{i}" for i in range(c)})["AP"]
-        fig = go.Figure(
-            data=[
-                go.Bar(
-                    x=["Optimistic Tie-Break<br>(Lucky)", "Exact Tie-Equivariant<br>(Fair Truth)", "Pessimistic Tie-Break<br>(Unlucky)"],
-                    y=[opt_ap, exact_ap, pess_ap],
-                    marker_color=["#22c55e", "#2563eb", "#ef4444"],
-                    text=[f"{v:.3f}" for v in (opt_ap, exact_ap, pess_ap)],
-                    textposition="outside",
-                )
-            ]
+        bars = [
+            ("Optimistic Tie-Break (Lucky Alphabetical Order)", opt_ap, "#16a34a", "#dcfce7"),
+            ("Exact Tie-Equivariant Expectation (Fair Truth)", exact_ap, "#2563eb", "#dbeafe"),
+            ("Pessimistic Tie-Break (Unlucky Alphabetical Order)", pess_ap, "#dc2626", "#fee2e2"),
+        ]
+        rows_html = []
+        for lbl, val, col, bg in bars:
+            pct = max(2.0, val * 100.0)
+            rows_html.append(
+                f"<div style='margin:10px 0;'>"
+                f"<div style='display:flex;justify-content:space-between;font-size:13px;font-weight:600;color:#0f172a;margin-bottom:4px;'>"
+                f"<span>{lbl}</span><span style='color:{col};'>AP = {val:.3f}</span></div>"
+                f"<div style='width:100%;height:26px;background:{bg};border-radius:8px;overflow:hidden;'>"
+                f"<div style='width:{pct:.1f}%;height:100%;background:{col};border-radius:8px;transition:width 0.15s;'></div>"
+                f"</div></div>"
+            )
+        gap = opt_ap - pess_ap
+        view.value = (
+            f"<div style='background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:16px 20px;margin-top:8px;font-family:system-ui;max-width:760px;'>"
+            f"<h4 style='margin:0 0 4px 0;color:#0f172a;'>Tie-Trap Distortion: {c} Positives Hidden Inside {m} Identically Scored Vases</h4>"
+            f"<div style='font-size:13px;color:#475569;margin-bottom:12px;'>"
+            f"Naive tie-breaking swings AP by <b>{gap:.3f}</b> purely by luck — exact tie-equivariance removes that noise completely.</div>"
+            f"{''.join(rows_html)}</div>"
         )
-        fig.update_layout(
-            title=f"Tie-Trap Distortion: {c} Positives Hidden Inside {m} Identically Scored Vases",
-            yaxis=dict(range=[0, 1.15], title="Average Precision (AP)"),
-            height=340,
-            margin=dict(t=50, b=30),
-        )
-        with out:
-            clear_output(wait=True)
-            fig.show()
 
-    w_tie.observe(_plot, names="value")
-    w_pos.observe(_plot, names="value")
-    display(widgets.VBox([widgets.HBox([w_tie, w_pos]), out]))
-    _plot()
+    w_tie.observe(_render, names="value")
+    w_pos.observe(_render, names="value")
+    _render()
+    display(widgets.VBox([widgets.HBox([w_tie, w_pos]), view]))
 
 
 def show_live_clip_search(search_fn) -> None:
@@ -259,10 +286,10 @@ def show_live_clip_search(search_fn) -> None:
     w_q = widgets.Text(
         value="Greek vase painting of a warrior with shield and spear",
         description="Your Query:",
-        layout=widgets.Layout(width="70%"),
+        layout=widgets.Layout(width="68%"),
     )
     w_btn = widgets.Button(description="Search All 250 Vases", button_style="primary")
-    out = widgets.Output()
+    view = widgets.HTML()
 
     def _run(_=None):
         qtxt = w_q.value.strip()
@@ -270,13 +297,13 @@ def show_live_clip_search(search_fn) -> None:
             return
         rk, ms = search_fn(qtxt)
         top12 = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:12])]
-        with out:
-            clear_output(wait=True)
-            display(render_vase_grid(top12, cols=4, title=f"Live CLIP Top-12 out of 250 Vases ({ms:.1f} ms)", subtitle=f'Query: "{qtxt}"'))
+        view.value = render_vase_grid_html(
+            top12, cols=4, title=f"Live CLIP Top-12 out of 250 Vases ({ms:.1f} ms)", subtitle=f'Query: "{qtxt}"'
+        )
 
     w_btn.on_click(_run)
-    display(widgets.VBox([widgets.HBox([w_q, w_btn]), out]))
     _run()
+    display(widgets.VBox([widgets.HBox([w_q, w_btn]), view]))
 
 
 def show_embedding_gallery() -> None:
@@ -285,40 +312,36 @@ def show_embedding_gallery() -> None:
     w_m = widgets.Dropdown(options=emb_models, value="Qwen3-VL-Embed-8B", description="Model:")
     w_q = widgets.Dropdown(options=[(QUERIES[q]["title"], q) for q in ["q1", "q2", "q4", "q9", "q10"]], value="q2", description="Challenge:")
     w_k = widgets.IntSlider(value=10, min=5, max=25, step=5, description="Show Top-K:")
-    out = widgets.Output()
+    view = widgets.HTML()
 
     def _render(_=None):
         mname, q, K = w_m.value, w_q.value, w_k.value
         rk = METHODS[mname]["rankings"][q]
         m = eval_ranking_exact(rk, GOLD[q])
         items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:K])]
-        with out:
-            clear_output(wait=True)
-            display(
-                render_vase_grid(
-                    items,
-                    gold_set=GOLD[q],
-                    cols=5,
-                    title=f"{mname} — {QUERIES[q]['title']} (Top {K} of 250)",
-                    subtitle=f"AP={m['AP']:.3f} | MRR={m['MRR']:.3f} | Top5={m['Top 5']:.1%} | 1st Hit=#{m['1st Hit']:.1f} | Half=#{m['Half']:.1f}",
-                )
-            )
+        view.value = render_vase_grid_html(
+            items,
+            gold_set=GOLD[q],
+            cols=5,
+            title=f"{mname} — {QUERIES[q]['title']} (Top {K} of 250)",
+            subtitle=f"AP={m['AP']:.3f} | MRR={m['MRR']:.3f} | Top5={m['Top 5']:.1%} | 1st Hit=#{m['1st Hit']:.1f} | Half=#{m['Half']:.1f}",
+        )
 
     for w in (w_m, w_q, w_k):
         w.observe(_render, names="value")
-    display(widgets.VBox([widgets.HBox([w_m, w_q, w_k]), out]))
     _render()
+    display(widgets.VBox([widgets.HBox([w_m, w_q, w_k]), view]))
 
 
 def show_scene_graph_inspector() -> None:
     """Ch. 4: VisualSceneGraph Bounding-Box & SQLite Inspector across all 250 vases."""
     vase_opts = [(f"{short_name(s)} ({df_vases.loc[df_vases['stem']==s, 'carrier_shape'].values[0] or '?'})", s) for s in ALL_STEMS]
-    w_v = widgets.Dropdown(options=vase_opts, value="images__yuag_1938", description="Vase (250):")
+    w_v = widgets.Dropdown(options=vase_opts, value="images__yuag_1938", description="Vase (250):", layout=widgets.Layout(width="420px"))
     w_fig = widgets.Checkbox(value=True, description="Figures (cyan)")
     w_face = widgets.Checkbox(value=True, description="Faces (yellow)")
     w_obj = widgets.Checkbox(value=True, description="Objects (lime)")
     w_node = widgets.Checkbox(value=False, description="All Nodes (pink)")
-    out = widgets.Output()
+    view = widgets.HTML()
 
     def _render(_=None):
         st = w_v.value
@@ -354,31 +377,31 @@ def show_scene_graph_inspector() -> None:
         uri = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
         vrow = df_vases[df_vases["stem"] == st].iloc[0]
 
-        with out:
-            clear_output(wait=True)
-            display(
-                HTML(
-                    f"<div style='display:flex;gap:18px;align-items:flex-start;font-family:system-ui;'>"
-                    f"<img src='{uri}' style='max-height:360px;border-radius:10px;border:2px solid #334155;'/>"
-                    f"<div style='font-size:13px;line-height:1.6;'>"
-                    f"<h4 style='margin:0 0 6px 0;'>{short_name(st)}</h4>"
-                    f"<b>Technique:</b> {vrow['technique']} &nbsp;|&nbsp; <b>Shape:</b> {vrow['carrier_shape']}<br>"
-                    f"<b>Layout:</b> <code>{vrow['layout_type']}</code> (levels={vrow['ground_level_count']}, divider={vrow['has_horizontal_divider_band']})<br>"
-                    f"<b>Layer-1 Flags:</b> frontal_face=<code>{vrow['has_strict_frontal_face']}</code>, "
-                    f"held_wreath=<code>{vrow['has_held_wreath']}</code>, painted_vessel=<code>{vrow['has_painted_vessel_in_scene']}</code><br>"
-                    f"<b>Extracted Rows:</b> {len(df_f)} figures · {len(df_fc)} faces · {len(df_o)} objects · {len(df_n)} nodes"
-                    f"</div></div>"
-                )
-            )
-            if len(df_f):
-                display(df_f[[c for c in ["node_id", "gender", "bearded", "posture", "arms_muffled", "has_held_object", "facing"] if c in df_f.columns]].head(5))
-            if len(df_o):
-                display(df_o[[c for c in ["node_id", "category", "attachment", "attach_conf", "is_wreath_v2", "is_painted_vessel_v2"] if c in df_o.columns]].head(5))
+        f_cols = [c for c in ["node_id", "gender", "bearded", "posture", "arms_muffled", "has_held_object", "facing"] if c in df_f.columns]
+        o_cols = [c for c in ["node_id", "category", "attachment", "attach_conf", "is_wreath_v2", "is_painted_vessel_v2"] if c in df_o.columns]
+        tbls = ""
+        if len(df_f):
+            tbls += "<div style='font-weight:700;margin-top:10px;color:#0f172a;'>Sample `figures` rows:</div>" + _df_to_styled_html(df_f[f_cols], 5)
+        if len(df_o):
+            tbls += "<div style='font-weight:700;margin-top:10px;color:#0f172a;'>Sample `objects` rows:</div>" + _df_to_styled_html(df_o[o_cols], 5)
+
+        view.value = (
+            f"<div style='display:flex;gap:18px;align-items:flex-start;font-family:system-ui;margin-top:8px;'>"
+            f"<img src='{uri}' style='max-height:360px;border-radius:10px;border:2px solid #334155;'/>"
+            f"<div style='font-size:13px;line-height:1.6;color:#0f172a;'>"
+            f"<h4 style='margin:0 0 6px 0;'>{short_name(st)}</h4>"
+            f"<b>Technique:</b> {vrow['technique']} &nbsp;|&nbsp; <b>Shape:</b> {vrow['carrier_shape']}<br>"
+            f"<b>Layout:</b> <code>{vrow['layout_type']}</code> (levels={vrow['ground_level_count']}, divider={vrow['has_horizontal_divider_band']})<br>"
+            f"<b>Layer-1 Flags:</b> frontal_face=<code>{vrow['has_strict_frontal_face']}</code>, "
+            f"held_wreath=<code>{vrow['has_held_wreath']}</code>, painted_vessel=<code>{vrow['has_painted_vessel_in_scene']}</code><br>"
+            f"<b>Extracted Rows:</b> {len(df_f)} figures · {len(df_fc)} faces · {len(df_o)} objects · {len(df_n)} nodes"
+            f"</div></div>{tbls}"
+        )
 
     for w in (w_v, w_fig, w_face, w_obj, w_node):
         w.observe(_render, names="value")
-    display(widgets.VBox([w_v, widgets.HBox([w_fig, w_face, w_obj, w_node]), out]))
     _render()
+    display(widgets.VBox([w_v, widgets.HBox([w_fig, w_face, w_obj, w_node]), view]))
 
 
 def show_sql_sandbox() -> None:
@@ -389,7 +412,7 @@ def show_sql_sandbox() -> None:
         layout=widgets.Layout(width="98%", height="130px"),
     )
     w_btn = widgets.Button(description="Run SQL on All 250 Vases", button_style="success")
-    out = widgets.Output()
+    view = widgets.HTML()
 
     def _load(_=None):
         q = w_p.value
@@ -398,23 +421,21 @@ def show_sql_sandbox() -> None:
 
     def _exec(_=None):
         q = w_p.value
-        with out:
-            clear_output(wait=True)
-            t0 = time.perf_counter()
-            rows = con.execute(w_box.value.strip()).fetchall()
-            ms = (time.perf_counter() - t0) * 1000
-            rk = [(r[0], float(r[1] if r[1] is not None else 0.0)) for r in rows]
-            items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:10])]
-            sub = f"Returned {len(rows)} vases in {ms:.1f} ms"
-            if len(rows) == 250:
-                m = eval_ranking_exact(rk, GOLD[q])
-                sub += f" | AP={m['AP']:.3f} · MRR={m['MRR']:.3f} · Top5={m['Top 5']:.1%} · 1st Hit=#{m['1st Hit']:.1f}"
-            display(render_vase_grid(items, gold_set=GOLD[q], cols=5, title=f"Live SQL Sandbox — Top 10 ({q.upper()})", subtitle=sub))
+        t0 = time.perf_counter()
+        rows = con.execute(w_box.value.strip()).fetchall()
+        ms = (time.perf_counter() - t0) * 1000
+        rk = [(r[0], float(r[1] if r[1] is not None else 0.0)) for r in rows]
+        items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:10])]
+        sub = f"Returned {len(rows)} vases in {ms:.1f} ms"
+        if len(rows) == 250:
+            m = eval_ranking_exact(rk, GOLD[q])
+            sub += f" | AP={m['AP']:.3f} · MRR={m['MRR']:.3f} · Top5={m['Top 5']:.1%} · 1st Hit=#{m['1st Hit']:.1f}"
+        view.value = render_vase_grid_html(items, gold_set=GOLD[q], cols=5, title=f"Live SQL Sandbox — Top 10 ({q.upper()})", subtitle=sub)
 
     w_p.observe(_load, names="value")
     w_btn.on_click(_exec)
-    display(widgets.VBox([widgets.HBox([w_p, w_btn]), w_box, out]))
     _exec()
+    display(widgets.VBox([widgets.HBox([w_p, w_btn]), w_box, view]))
 
 
 def show_rrf_tuner(rrf_fn) -> None:
@@ -423,36 +444,32 @@ def show_rrf_tuner(rrf_fn) -> None:
     w_b1 = widgets.Checkbox(value=True, description="Branch 1: Live SQL Soft")
     w_b2 = widgets.Checkbox(value=True, description="Branch 2: Live FTS5 SQL")
     w_b3 = widgets.Checkbox(value=True, description="Branch 3: Pixel-Crop SQL")
-    out = widgets.Output()
+    view = widgets.HTML()
 
     def _render(_=None):
-        with out:
-            clear_output(wait=True)
-            if not (w_b1.value or w_b2.value or w_b3.value):
-                print("Enable at least one branch.")
-                return
-            rows = []
-            for q in ["q1", "q2", "q4", "q9", "q10"]:
-                rk = rrf_fn(q, w_k.value, w_b1.value, w_b2.value, w_b3.value)
-                m = eval_ranking_exact(rk, GOLD[q])
-                rows.append({"Challenge": q.upper(), "P": len(GOLD[q]), **{k: round(v, 3) for k, v in m.items()}})
-            df_r = pd.DataFrame(rows)
-            macro = df_r[["Top 1", "Top 5", "Top 10", "Top 20", "MRR", "AP"]].mean()
-            display(
-                HTML(
-                    f"<div style='background:#eff6ff;border:1px solid #3b82f6;border-radius:10px;padding:10px 14px;margin-bottom:8px;font-family:system-ui;'>"
-                    f"<b>LIVE RRF (k={w_k.value}) Macro across All 250 Vases × 5 Challenges:</b> &nbsp; "
-                    f"<b>mAP = {macro['AP']:.3f}</b> &nbsp;|&nbsp; MRR = {macro['MRR']:.3f} &nbsp;|&nbsp; "
-                    f"Hit@1 = {macro['Top 1']:.1%} &nbsp;|&nbsp; R@5 = {macro['Top 5']:.1%} &nbsp;|&nbsp; R@10 = {macro['Top 10']:.1%}"
-                    f"</div>"
-                )
-            )
-            display(df_r)
+        if not (w_b1.value or w_b2.value or w_b3.value):
+            view.value = "<div style='color:#dc2626;font-weight:600;padding:8px;'>Enable at least one branch.</div>"
+            return
+        rows = []
+        for q in ["q1", "q2", "q4", "q9", "q10"]:
+            rk = rrf_fn(q, w_k.value, w_b1.value, w_b2.value, w_b3.value)
+            m = eval_ranking_exact(rk, GOLD[q])
+            rows.append({"Challenge": q.upper(), "P": len(GOLD[q]), **{k: round(v, 3) for k, v in m.items()}})
+        df_r = pd.DataFrame(rows)
+        macro = df_r[["Top 1", "Top 5", "Top 10", "Top 20", "MRR", "AP"]].mean()
+        banner = (
+            f"<div style='background:#eff6ff;border:1px solid #3b82f6;border-radius:10px;padding:10px 14px;margin:8px 0;font-family:system-ui;color:#0f172a;'>"
+            f"<b>LIVE RRF (k={w_k.value}) Macro across All 250 Vases × 5 Challenges:</b> &nbsp; "
+            f"<b>mAP = {macro['AP']:.3f}</b> &nbsp;|&nbsp; MRR = {macro['MRR']:.3f} &nbsp;|&nbsp; "
+            f"Hit@1 = {macro['Top 1']:.1%} &nbsp;|&nbsp; R@5 = {macro['Top 5']:.1%} &nbsp;|&nbsp; R@10 = {macro['Top 10']:.1%}"
+            f"</div>"
+        )
+        view.value = banner + _df_to_styled_html(df_r, 10)
 
     for w in (w_k, w_b1, w_b2, w_b3):
         w.observe(_render, names="value")
-    display(widgets.VBox([w_k, widgets.HBox([w_b1, w_b2, w_b3]), out]))
     _render()
+    display(widgets.VBox([w_k, widgets.HBox([w_b1, w_b2, w_b3]), view]))
 
 
 def core_method_names() -> list[str]:
@@ -516,32 +533,32 @@ def show_visual_arena() -> None:
     w_q = widgets.Dropdown(options=[(QUERIES[q]["title"], q) for q in ["q1", "q2", "q4", "q9", "q10"]], value="q2", description="Challenge:")
     w_a = widgets.Dropdown(options=core, value="CLIP (ViT-L/14)", description="Method A:")
     w_b = widgets.Dropdown(options=core, value="v2 3-Way RRF Ensemble (0 VLM)", description="Method B:")
-    w_v = widgets.ToggleButtons(options=["Top 10", "Top 20", "All Gold Ranks"], value="Top 10", description="View:")
-    out = widgets.Output()
+    w_v = widgets.Dropdown(options=["Top 10", "Top 20", "All Gold Ranks"], value="Top 10", description="View:")
+    view = widgets.HTML()
 
     def _render(_=None):
         q, ma, mb, mode = w_q.value, w_a.value, w_b.value, w_v.value
         gold = GOLD[q]
-        with out:
-            clear_output(wait=True)
-            for tag, mname in [("Method A", ma), ("Method B", mb)]:
-                rk = METHODS[mname]["rankings"][q]
-                m = eval_ranking_exact(rk, gold)
-                if mode == "All Gold Ranks":
-                    items = [{"stem": st, "rank": i + 1, "score": sc, "note": "Gold Positive"} for i, (st, sc) in enumerate(rk) if st in gold]
-                    ttl = f"{tag}: {mname} — Exact Ranks of ALL {len(gold)} Gold Positives"
-                else:
-                    K = 10 if mode == "Top 10" else 20
-                    items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:K])]
-                    ttl = f"{tag}: {mname} — {mode} of 250"
-                display(
-                    render_vase_grid(
-                        items, gold_set=gold, cols=5, title=ttl,
-                        subtitle=f"AP={m['AP']:.3f} | MRR={m['MRR']:.3f} | Top5={m['Top 5']:.1%} | 1st Hit=#{m['1st Hit']:.1f} | Half=#{m['Half']:.1f} | ALL=#{m['ALL']:.1f}",
-                    )
+        parts = []
+        for tag, mname in [("Method A", ma), ("Method B", mb)]:
+            rk = METHODS[mname]["rankings"][q]
+            m = eval_ranking_exact(rk, gold)
+            if mode == "All Gold Ranks":
+                items = [{"stem": st, "rank": i + 1, "score": sc, "note": "Gold Positive"} for i, (st, sc) in enumerate(rk) if st in gold]
+                ttl = f"{tag}: {mname} — Exact Ranks of ALL {len(gold)} Gold Positives"
+            else:
+                K = 10 if mode == "Top 10" else 20
+                items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:K])]
+                ttl = f"{tag}: {mname} — {mode} of 250"
+            parts.append(
+                render_vase_grid_html(
+                    items, gold_set=gold, cols=5, title=ttl,
+                    subtitle=f"AP={m['AP']:.3f} | MRR={m['MRR']:.3f} | Top5={m['Top 5']:.1%} | 1st Hit=#{m['1st Hit']:.1f} | Half=#{m['Half']:.1f} | ALL=#{m['ALL']:.1f}",
                 )
+            )
+        view.value = "".join(parts)
 
     for w in (w_q, w_a, w_b, w_v):
         w.observe(_render, names="value")
-    display(widgets.VBox([widgets.HBox([w_q, w_v]), widgets.HBox([w_a, w_b]), out]))
     _render()
+    display(widgets.VBox([widgets.HBox([w_q, w_v]), widgets.HBox([w_a, w_b]), view]))
