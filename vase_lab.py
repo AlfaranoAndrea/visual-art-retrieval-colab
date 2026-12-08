@@ -252,6 +252,25 @@ def eval_ranking_exact(ranked_pairs, gold_set) -> dict[str, float]:
 # ==============================================================================
 # 100% PURE HTML + JS INTERACTIVE WIDGETS (ZERO ipywidgets!)
 # ==============================================================================
+VIEWER_URL = "https://alfaranoandrea.github.io/vsg-qwen38-xhigh-preview/"
+
+
+def show_interactive_viewer(height: int = 740) -> None:
+    """Section 0: Embed the live interactive HTML Scene Graph viewer right inside Colab."""
+    html = f"""
+    <div style='font-family:system-ui,sans-serif;margin:4px 0;'>
+      <div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:13px;color:#334155;'>
+        <span><b>Interactive VisualSceneGraph Explorer</b> — Click any vase on the left rail and hover over nodes to inspect grounded boxes.</span>
+        <a href='{VIEWER_URL}' target='_blank' style='color:#2563eb;font-weight:600;text-decoration:none;'>Open fullscreen ↗</a>
+      </div>
+      <iframe src='{VIEWER_URL}' width='100%' height='{height}'
+              style='border:1px solid #334155;border-radius:12px;background:#0f172a;'
+              loading='lazy' allowfullscreen></iframe>
+    </div>
+    """
+    display(HTML(html))
+
+
 def show_challenge_explorer() -> None:
     """Ch. 1: Pure HTML+JS Positive (✅) vs. Hard Negative (❌) Explorer (instant tabs!)."""
     uid = "ce_" + uuid.uuid4().hex[:8]
