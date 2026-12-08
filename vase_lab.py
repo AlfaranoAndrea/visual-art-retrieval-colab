@@ -252,14 +252,12 @@ def eval_ranking_exact(ranked_pairs, gold_set) -> dict[str, float]:
 # ==============================================================================
 # 100% PURE HTML + JS INTERACTIVE WIDGETS (ZERO ipywidgets!)
 # ==============================================================================
-def _widget_cta_header(title: str, subtitle: str, right_html: str = "") -> str:
+def _widget_cta_header(title: str, subtitle: str = "", right_html: str = "") -> str:
+    text = subtitle or title
     return (
         "<div style='background:#12141a;color:#f8fafc;border-radius:10px;padding:10px 14px;margin-bottom:12px;"
         "display:flex;justify-content:space-between;align-items:center;gap:12px;font-family:system-ui,sans-serif;'>"
-        "<div>"
-        f"<div style='font-size:15px;font-weight:700;color:#f4cb7a;'>{title}</div>"
-        f"<div style='font-size:12.5px;color:#cbd5e1;margin-top:2px;'>{subtitle}</div>"
-        "</div>"
+        f"<div style='font-size:13.5px;font-weight:500;color:#e2e8f0;line-height:1.4;'>{text}</div>"
         f"{right_html}"
         "</div>"
     )
