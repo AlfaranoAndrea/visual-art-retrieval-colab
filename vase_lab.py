@@ -266,19 +266,58 @@ def show_interactive_viewer(height: int = 760) -> None:
     display(IFrame(src=VIEWER_URL, width="100%", height=height))
 
 
+CURATED_HARD_NEGATIVES: dict[str, list[tuple[str, str]]] = {
+    "q1": [
+        ("vasevqa__getty_ext_80_AE_139_1", "3 draped figures, but bare arm / staff"),
+        ("images__getty_81_AE_189_v1", "3 figures, but holding objects"),
+        ("vasevqa__bapd_16778", "3 figures, but bare arms & objects"),
+        ("vasevqa__bapd_21465", "3 figures, but extended bare arms"),
+        ("vasevqa__bapd_28844", "3 figures, but holding objects"),
+    ],
+    "q2": [
+        ("images__getty_75_AE_81_v1", "Wreath worn on head (not held)"),
+        ("images__getty_79_AE_204_v1", "Wreath worn on head (not held)"),
+        ("images__getty_79_AE_203_v1", "Wreath on head / background"),
+        ("images__getty_79_AE_25_1_v1", "Wreath near head, not held"),
+        ("images__getty_76_AE_19_v1", "Wreath overlapping head"),
+    ],
+    "q4": [
+        ("vasevqa__symp_other_greece_016_attica_5dfe34e5", "Three-quarter face (not strictly frontal)"),
+        ("vasevqa__symp_etruria_061_vulci_98d9569b", "Three-quarter turn (not frontal)"),
+        ("vasevqa__bapd_13687", "Three-quarter face (not frontal)"),
+        ("vasevqa__getty_ext_71_AE_250", "Turned face (not strictly frontal)"),
+        ("vasevqa__bapd_5736", "Profile head motif (not frontal)"),
+    ],
+    "q9": [
+        ("vasevqa__bapd_13371", "Carrier vessel only — no painted pot"),
+        ("vasevqa__bapd_32053", "Rich scene, but no painted vessel"),
+        ("vasevqa__getty_ext_86_AE_680", "Complex scene, no vessel inside"),
+        ("vasevqa__getty_ext_80_AE_155_1", "Carrier vessel only — no painted pot"),
+        ("vasevqa__bapd_7989", "Multiple figures, no painted vessel"),
+    ],
+    "q10": [
+        ("images__getty_77_AE_11_v1", "Stacked horizontal friezes (divider band)"),
+        ("vasevqa__bapd_15038", "Separate stacked bands (not unified)"),
+        ("vasevqa__bapd_3891", "Stacked friezes with horizontal divider"),
+        ("vasevqa__bapd_7989", "Separate registers (not unified)"),
+        ("vasevqa__getty_ext_86_AE_49", "Stacked horizontal bands"),
+    ],
+}
+
+
 def show_challenge_explorer() -> None:
-    """Ch. 1: Pure HTML+JS Positive (✅) vs. Hard Negative (❌) Explorer (instant tabs!)."""
+    """Ch. 1: Pure HTML+JS Positive (✅) vs. Hand-Curated Near-Miss (❌) Explorer (instant tabs!)."""
     uid = "ce_" + uuid.uuid4().hex[:8]
     qs = ["q1", "q2", "q4", "q9", "q10"]
     btns, panes = [], []
     for idx, q in enumerate(qs):
         active = idx == 0
         gold = GOLD[q]
-        clip_rk = METHODS["CLIP (ViT-L/14)"]["rankings"][q]
-        pos_items = [{"stem": st, "rank": i + 1, "note": "Verified Gold Match"} for i, st in enumerate(sorted(gold)[:5])]
+        pos_items = [{"stem": st, "rank": i + 1, "note": "Verified True Match"} for i, st in enumerate(sorted(gold)[:5])]
         neg_items = [
-            {"stem": st, "rank": i + 1, "note": "CLIP Top Miss (Hard Negative)"}
-            for i, st in enumerate([s for s, _ in clip_rk if s not in gold][:5])
+            {"stem": st, "rank": i + 1, "note": reason}
+            for i, (st, reason) in enumerate(CURATED_HARD_NEGATIVES[q])
+            if st not in gold
         ]
         btns.append(
             f"<button class='{uid}-btn' data-q='{q}' onclick=\"{uid}_tab('{q}')\" "
@@ -288,12 +327,12 @@ def show_challenge_explorer() -> None:
         )
         hdr = (
             f"<div style='background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;margin:10px 0;font-size:13px;color:#0f172a;'>"
-            f"<b>Query:</b> {QUERIES[q]['query']}<br><b>Criteria:</b> {QUERIES[q]['criteria']}</div>"
+            f"<b>Question:</b> {QUERIES[q]['query']}<br><b>Visual Rule:</b> {QUERIES[q]['criteria']}</div>"
         )
         body = (
             hdr
-            + render_vase_grid_html(pos_items, gold_set=gold, cols=5, title=f"Verified Positives (showing {len(pos_items)} of P={len(gold)})")
-            + render_vase_grid_html(neg_items, gold_set=gold, cols=5, title="Real Hard Negatives (Top-Ranked CLIP False Positives)")
+            + render_vase_grid_html(pos_items, gold_set=gold, cols=5, title=f"Verified True Matches (showing {len(pos_items)} of {len(gold)})")
+            + render_vase_grid_html(neg_items, gold_set=gold, cols=5, title="Curated Near-Misses (Visually Tricky Non-Matches)")
         )
         panes.append(f"<div id='{uid}-{q}' class='{uid}-pane' style='display:{'block' if active else 'none'};'>{body}</div>")
 
