@@ -608,122 +608,76 @@ def show_embedding_gallery() -> None:
 
 
 def show_scene_graph_inspector() -> None:
-    """Ch. 4: Pure HTML + SVG Layer Overlay + Tabbed SQLite Scene-Graph Inspector (ALL 250 Vases!)."""
+    """Ch. 4: 100% client-side HTML + SVG Layer Overlay + Tabbed SQLite Scene-Graph Inspector (ALL 250 Vases!)."""
+    import gzip
+
     uid = "sg_" + uuid.uuid4().hex[:8]
-    cb_name = f"vlab_{uid}_inspect"
+    cur = con.cursor()
+    v_cols = [
+        "technique", "carrier_shape", "num_figures", "layout_type", "ground_level_count",
+        "num_y_clusters", "has_horizontal_divider_band", "layout_conf", "has_meander_border",
+        "is_multi_level", "has_strict_frontal_face", "has_held_wreath",
+        "has_painted_vessel_in_scene", "border_text",
+    ]
+    v_by_stem = df_vases.set_index("stem")
 
-    def _svg_layer(df_tbl: pd.DataFrame, cls: str, color: str, label_col: str, visible: bool) -> str:
-        rects = []
-        for _, r in df_tbl.iterrows():
-            if pd.notna(r.get("x1")) and pd.notna(r.get("x2")):
-                x1, y1, x2, y2 = float(r["x1"]), float(r["y1"]), float(r["x2"]), float(r["y2"])
-                w, h = max(1.0, x2 - x1), max(1.0, y2 - y1)
-                lbl = str(r.get(label_col) or "")[:20].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                rects.append(
-                    f"<rect x='{x1:.1f}' y='{y1:.1f}' width='{w:.1f}' height='{h:.1f}' "
-                    f"fill='none' stroke='{color}' stroke-width='4' vector-effect='non-scaling-stroke'/>"
-                )
-                if lbl:
-                    rects.append(
-                        f"<text x='{x1 + 4:.1f}' y='{max(18.0, y1 - 6):.1f}' fill='{color}' "
-                        f"font-size='22' font-weight='700' font-family='system-ui,sans-serif' "
-                        f"style='paint-order:stroke;stroke:#0f172a;stroke-width:5px;'>{lbl}</text>"
-                    )
-        disp = "inline" if visible else "none"
-        return f"<g class='{uid}-{cls}' style='display:{disp};'>{''.join(rects)}</g>"
+    def _clean(val):
+        if pd.isna(val):
+            return ""
+        return val.item() if hasattr(val, "item") else val
 
-    def _render_sg(st: str, show_fig: bool, show_face: bool, show_obj: bool, show_node: bool) -> str:
-        im = Image.open(IMG_DIR / f"{st}.jpg").convert("RGB")
-        im.thumbnail((520, 520), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=86)
-        uri = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    sg_all: dict[str, dict] = {}
+    thumbs: dict[str, str] = {}
+    for st in ALL_STEMS:
+        vr = v_by_stem.loc[st]
+        sg_all[st] = {
+            "v": {k: _clean(vr[k]) if k in vr else "" for k in v_cols},
+            "f": [[_clean(x) for x in row] for row in cur.execute(
+                "SELECT node_id,pos_idx,gender,age,bearded,winged,posture,attire,arms_muffled,has_bare_arm,has_held_object,facing,gaze,held_objects,x1,y1,x2,y2 FROM figures WHERE stem=? ORDER BY pos_idx", (st,)
+            ).fetchall()],
+            "fc": [[_clean(x) for x in row] for row in cur.execute(
+                "SELECT node_id,zone,gaze_angle,both_eyes_visible,bearded,is_mascaron_or_mask,gaze_conf,description,x1,y1,x2,y2 FROM faces WHERE stem=?", (st,)
+            ).fetchall()],
+            "o": [[_clean(x) for x in row] for row in cur.execute(
+                "SELECT node_id,zone,category,role,attachment,attach_conf,owner_figure_id,is_wreath_v2,is_painted_vessel_v2,description,x1,y1,x2,y2 FROM objects WHERE stem=?", (st,)
+            ).fetchall()],
+            "n": [[_clean(x) for x in row] for row in cur.execute(
+                "SELECT node_id,parent_id,zone,x1,y1,x2,y2,description FROM nodes WHERE stem=?", (st,)
+            ).fetchall()],
+            "r": [[_clean(x) for x in row] for row in cur.execute(
+                "SELECT src_id,rel_type,dst_id FROM relations WHERE stem=?", (st,)
+            ).fetchall()],
+        }
+        tkey = (st, 220, 65)
+        if tkey not in _B64_CACHE:
+            im = Image.open(IMG_DIR / f"{st}.jpg").convert("RGB")
+            im.thumbnail((220, 220), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=65)
+            _B64_CACHE[tkey] = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+        thumbs[st] = _B64_CACHE[tkey]
 
-        df_f = pd.read_sql_query("SELECT * FROM figures WHERE stem = ? ORDER BY pos_idx", con, params=(st,))
-        df_fc = pd.read_sql_query("SELECT * FROM faces WHERE stem = ?", con, params=(st,))
-        df_o = pd.read_sql_query("SELECT * FROM objects WHERE stem = ?", con, params=(st,))
-        df_n = pd.read_sql_query("SELECT node_id, parent_id, zone, x1, y1, x2, y2, description FROM nodes WHERE stem = ?", con, params=(st,))
-        df_r = pd.read_sql_query("SELECT src_id, rel_type, dst_id FROM relations WHERE stem = ?", con, params=(st,))
-        vrow = df_vases[df_vases["stem"] == st].iloc[0]
+    sg_gz_b64 = base64.b64encode(gzip.compress(json.dumps(sg_all, separators=(",", ":")).encode("utf-8"))).decode("ascii")
+    thumbs_json = json.dumps(thumbs, separators=(",", ":"))
 
-        svg_overlay = (
-            f"<svg viewBox='0 0 1000 1000' preserveAspectRatio='none' "
-            f"style='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;'>"
-            f"{_svg_layer(df_n, 'node', '#f472b6', 'node_id', show_node)}"
-            f"{_svg_layer(df_f, 'fig', '#22d3ee', 'node_id', show_fig)}"
-            f"{_svg_layer(df_o, 'obj', '#84cc16', 'category', show_obj)}"
-            f"{_svg_layer(df_fc, 'face', '#facc15', 'gaze_angle', show_face)}"
-            f"</svg>"
-        )
-
-        f_cols = [c for c in ["node_id", "pos_idx", "gender", "age", "bearded", "winged", "posture", "attire", "arms_muffled", "has_bare_arm", "has_held_object", "facing", "gaze", "held_objects"] if c in df_f.columns]
-        fc_cols = [c for c in ["node_id", "zone", "gaze_angle", "both_eyes_visible", "bearded", "is_mascaron_or_mask", "gaze_conf", "description"] if c in df_fc.columns]
-        o_cols = [c for c in ["node_id", "zone", "category", "role", "attachment", "attach_conf", "owner_figure_id", "is_wreath_v2", "is_painted_vessel_v2", "description"] if c in df_o.columns]
-        n_df = df_n.copy()
-        if len(n_df):
-            n_df["bbox"] = n_df.apply(lambda r: f"[{int(r['x1'])}, {int(r['y1'])}, {int(r['x2'])}, {int(r['y2'])}]" if pd.notna(r.get("x1")) else "", axis=1)
-        n_cols = [c for c in ["node_id", "parent_id", "zone", "bbox", "description"] if c in n_df.columns]
-
-        tab_specs = [
-            ("figures", f"Figures ({len(df_f)})", _df_to_styled_html(df_f[f_cols], 50) if len(df_f) else "<div style='color:#64748b;padding:8px;'>No figures extracted.</div>"),
-            ("faces", f"Faces ({len(df_fc)})", _df_to_styled_html(df_fc[fc_cols], 50) if len(df_fc) else "<div style='color:#64748b;padding:8px;'>No faces extracted.</div>"),
-            ("objects", f"Objects ({len(df_o)})", _df_to_styled_html(df_o[o_cols], 100) if len(df_o) else "<div style='color:#64748b;padding:8px;'>No objects extracted.</div>"),
-            ("nodes", f"All Nodes ({len(n_df)})", _df_to_styled_html(n_df[n_cols], 150) if len(n_df) else "<div style='color:#64748b;padding:8px;'>No nodes extracted.</div>"),
-            ("relations", f"Relations ({len(df_r)})", _df_to_styled_html(df_r, 150) if len(df_r) else "<div style='color:#64748b;padding:8px;'>No relations extracted.</div>"),
-        ]
-        tab_btns = []
-        tab_panes = []
-        for idx, (tid, tlbl, tbody) in enumerate(tab_specs):
-            act = idx == 0
-            tab_btns.append(
-                f"<button type='button' class='{uid}-tbtn' data-tab='{tid}' onclick=\"{uid}_tab('{tid}')\" "
-                f"style='padding:6px 12px;border-radius:8px;border:1px solid #cbd5e1;cursor:pointer;font-size:12.5px;font-weight:600;"
-                f"background:{'#0f172a' if act else '#f1f5f9'};color:{'#ffffff' if act else '#0f172a'};'>{tlbl}</button>"
-            )
-            tab_panes.append(
-                f"<div class='{uid}-tpane' data-tab='{tid}' style='display:{'block' if act else 'none'};max-height:300px;overflow:auto;'>{tbody}</div>"
-            )
-
-        border_note = str(vrow.get("border_text") or "").strip()
-        border_html = (
-            f"<div style='margin-top:6px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;color:#334155;'>"
-            f"<b>Border notes:</b> {border_note[:240]}{'…' if len(border_note) > 240 else ''}</div>"
-            if border_note else ""
-        )
-
-        return (
-            f"<div style='display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;margin-top:8px;'>"
-            f"<div style='position:relative;display:inline-block;line-height:0;border-radius:10px;overflow:hidden;border:2px solid #334155;background:#0f172a;'>"
-            f"<img src='{uri}' style='max-height:360px;display:block;'/>{svg_overlay}</div>"
-            f"<div style='flex:1;min-width:260px;font-size:13px;line-height:1.65;color:#0f172a;'>"
-            f"<h4 style='margin:0 0 6px 0;'>{short_name(st)}</h4>"
-            f"<b>Technique:</b> {vrow['technique']} &nbsp;|&nbsp; <b>Shape:</b> {vrow['carrier_shape']} &nbsp;|&nbsp; <b>Figures:</b> {vrow['num_figures']}<br>"
-            f"<b>Layout:</b> <code>{vrow['layout_type']}</code> (levels={vrow['ground_level_count']}, clusters={vrow['num_y_clusters']}, divider={vrow['has_horizontal_divider_band']}, conf={vrow['layout_conf']})<br>"
-            f"<b>Borders:</b> meander=<code>{vrow['has_meander_border']}</code> &nbsp;|&nbsp; <b>Multi-level:</b> <code>{vrow['is_multi_level']}</code><br>"
-            f"<b>Layer-1 Flags:</b> frontal_face=<code>{vrow['has_strict_frontal_face']}</code>, "
-            f"held_wreath=<code>{vrow['has_held_wreath']}</code>, painted_vessel=<code>{vrow['has_painted_vessel_in_scene']}</code><br>"
-            f"<b>Extracted Graph:</b> {len(df_f)} figures · {len(df_fc)} faces · {len(df_o)} objects · {len(df_n)} nodes · {len(df_r)} relations"
-            f"{border_html}"
-            f"</div></div>"
-            f"<div style='margin-top:12px;'>"
-            f"<div style='display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;'>{''.join(tab_btns)}</div>"
-            f"{''.join(tab_panes)}</div>"
-        )
-
-    has_cb = _register_cb(cb_name, lambda s, a, b, c, d: HTML(_render_sg(s, bool(a), bool(b), bool(c), bool(d))))
     shape_map = dict(zip(df_vases["stem"], df_vases["carrier_shape"].fillna("?")))
     v_opts = "".join(
         f"<option value='{s}' {'selected' if s == 'images__yuag_1938' else ''}>{short_name(s)} ({shape_map.get(s, '?')})</option>"
         for s in ALL_STEMS
     )
-    init_html = _render_sg("images__yuag_1938", True, True, True, False)
 
     cta = _widget_cta_header(
         "Inspect Any of the 250 Vases! — Toggle Scene-Graph Layers Live",
-        "Pick any photograph from the menu and toggle Figures, Faces, Objects, or All Nodes to inspect the extracted boxes and complete structured metadata.",
+        "Pick any of the 250 photographs from the menu and toggle Figures, Faces, Objects, or All Nodes to inspect the extracted boxes and complete structured metadata.",
     )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      <style>
+        .{uid}-tbl table{{border-collapse:collapse;width:100%;font-family:system-ui,sans-serif;font-size:12px;}}
+        .{uid}-tbl th{{background:#1e293b;color:#f8fafc;padding:6px 8px;text-align:left;position:sticky;top:0;}}
+        .{uid}-tbl td{{padding:5px 8px;border-bottom:1px solid #e2e8f0;color:#0f172a;vertical-align:top;}}
+        .{uid}-tbl tr:nth-child(even){{background:#f8fafc;}}
+      </style>
       {cta}
       <div style='display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px;'>
         <label style='font-size:13px;font-weight:600;color:#0f172a;'>Vase (all 250):
@@ -734,40 +688,136 @@ def show_scene_graph_inspector() -> None:
         <label style='font-size:13px;color:#0f172a;'><input id='{uid}-o' type='checkbox' checked onchange="{uid}_layers()"/> Objects (lime)</label>
         <label style='font-size:13px;color:#0f172a;'><input id='{uid}-n' type='checkbox' onchange="{uid}_layers()"/> All Nodes (pink)</label>
       </div>
-      <div id='{uid}-out'>{init_html}</div>
+      <div id='{uid}-out' style='color:#64748b;font-size:13px;padding:8px;'>Loading 250 scene graphs…</div>
     </div>
     <script>
-      function {uid}_layers() {{
-        const root = document.getElementById('{uid}-out');
-        const map = {{fig: '{uid}-f', face: '{uid}-fc', obj: '{uid}-o', node: '{uid}-n'}};
-        for (const [k, cid] of Object.entries(map)) {{
-          const show = document.getElementById(cid).checked;
-          root.querySelectorAll('.{uid}-' + k).forEach(el => {{ el.style.display = show ? 'inline' : 'none'; }});
+      (function() {{
+        const SG_GZ_B64 = "{sg_gz_b64}";
+        const THUMBS = {thumbs_json};
+        let SG = null;
+        let activeTab = 'figures';
+
+        function esc(s) {{
+          return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
         }}
-      }}
-      function {uid}_tab(tid) {{
-        const root = document.getElementById('{uid}-out');
-        root.querySelectorAll('.{uid}-tbtn').forEach(b => {{
-          const act = b.getAttribute('data-tab') === tid;
-          b.style.background = act ? '#0f172a' : '#f1f5f9';
-          b.style.color = act ? '#ffffff' : '#0f172a';
-        }});
-        root.querySelectorAll('.{uid}-tpane').forEach(p => {{
-          p.style.display = p.getAttribute('data-tab') === tid ? 'block' : 'none';
-        }});
-      }}
-      async function {uid}_upd() {{
-        if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
-          const res = await google.colab.kernel.invokeFunction('{cb_name}', [
-            document.getElementById('{uid}-v').value,
-            document.getElementById('{uid}-f').checked,
-            document.getElementById('{uid}-fc').checked,
-            document.getElementById('{uid}-o').checked,
-            document.getElementById('{uid}-n').checked,
-          ], {{}});
-          document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
+        function shortName(st) {{
+          const p = st.split('__');
+          return p[p.length - 1];
         }}
-      }}
+        function makeTable(headers, rows) {{
+          if (!rows || !rows.length) return "<div style='color:#64748b;padding:8px;'>No rows extracted.</div>";
+          const th = headers.map(h => `<th>${{esc(h)}}</th>`).join('');
+          const trs = rows.map(r => `<tr>${{r.map(c => `<td>${{esc(c)}}</td>`).join('')}}</tr>`).join('');
+          return `<div class='{uid}-tbl' style='overflow-x:auto;'><table><thead><tr>${{th}}</tr></thead><tbody>${{trs}}</tbody></table></div>`;
+        }}
+        function svgLayer(rows, cls, color, xi, lblIdx, visible) {{
+          const items = [];
+          for (const r of rows) {{
+            const x1 = Number(r[xi]), y1 = Number(r[xi+1]), x2 = Number(r[xi+2]), y2 = Number(r[xi+3]);
+            if (!Number.isFinite(x1) || !Number.isFinite(x2) || (x1 === 0 && x2 === 0)) continue;
+            const w = Math.max(1, x2 - x1), h = Math.max(1, y2 - y1);
+            const lbl = esc(String(r[lblIdx] || '').slice(0, 20));
+            items.push(`<rect x='${{x1.toFixed(1)}}' y='${{y1.toFixed(1)}}' width='${{w.toFixed(1)}}' height='${{h.toFixed(1)}}' fill='none' stroke='${{color}}' stroke-width='4' vector-effect='non-scaling-stroke'/>`);
+            if (lbl) {{
+              items.push(`<text x='${{(x1+4).toFixed(1)}}' y='${{Math.max(20, y1-6).toFixed(1)}}' fill='${{color}}' font-size='24' font-weight='700' font-family='system-ui,sans-serif' style='paint-order:stroke;stroke:#0f172a;stroke-width:5px;'>${{lbl}}</text>`);
+            }}
+          }}
+          return `<g class='{uid}-${{cls}}' style='display:${{visible ? 'inline' : 'none'}};'>${{items.join('')}}</g>`;
+        }}
+
+        window.{uid}_layers = function() {{
+          const root = document.getElementById('{uid}-out');
+          const map = {{fig: '{uid}-f', face: '{uid}-fc', obj: '{uid}-o', node: '{uid}-n'}};
+          for (const [k, cid] of Object.entries(map)) {{
+            const show = document.getElementById(cid).checked;
+            root.querySelectorAll('.{uid}-' + k).forEach(el => {{ el.style.display = show ? 'inline' : 'none'; }});
+          }}
+        }};
+
+        window.{uid}_tab = function(tid) {{
+          activeTab = tid;
+          const root = document.getElementById('{uid}-out');
+          root.querySelectorAll('.{uid}-tbtn').forEach(b => {{
+            const act = b.getAttribute('data-tab') === tid;
+            b.style.background = act ? '#0f172a' : '#f1f5f9';
+            b.style.color = act ? '#ffffff' : '#0f172a';
+          }});
+          root.querySelectorAll('.{uid}-tpane').forEach(p => {{
+            p.style.display = p.getAttribute('data-tab') === tid ? 'block' : 'none';
+          }});
+        }};
+
+        window.{uid}_upd = function() {{
+          if (!SG) return;
+          const st = document.getElementById('{uid}-v').value;
+          const d = SG[st];
+          if (!d) return;
+          const showFig = document.getElementById('{uid}-f').checked;
+          const showFace = document.getElementById('{uid}-fc').checked;
+          const showObj = document.getElementById('{uid}-o').checked;
+          const showNode = document.getElementById('{uid}-n').checked;
+          const v = d.v;
+          const uri = THUMBS[st] || '';
+
+          const svg = `<svg viewBox='0 0 1000 1000' preserveAspectRatio='none' style='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;'>`
+            + svgLayer(d.n, 'node', '#f472b6', 3, 0, showNode)
+            + svgLayer(d.f, 'fig', '#22d3ee', 14, 0, showFig)
+            + svgLayer(d.o, 'obj', '#84cc16', 10, 2, showObj)
+            + svgLayer(d.fc, 'face', '#facc15', 8, 2, showFace)
+            + `</svg>`;
+
+          const figRows = d.f.map(r => r.slice(0, 14));
+          const faceRows = d.fc.map(r => r.slice(0, 8));
+          const objRows = d.o.map(r => r.slice(0, 10));
+          const nodeRows = d.n.map(r => [r[0], r[1], r[2], `[${{r[3]}}, ${{r[4]}}, ${{r[5]}}, ${{r[6]}}]`, r[7]]);
+          const relRows = d.r;
+
+          const tabs = [
+            ['figures', `Figures (${{d.f.length}})`, makeTable(['node_id','pos_idx','gender','age','bearded','winged','posture','attire','arms_muffled','has_bare_arm','has_held_object','facing','gaze','held_objects'], figRows)],
+            ['faces', `Faces (${{d.fc.length}})`, makeTable(['node_id','zone','gaze_angle','both_eyes_visible','bearded','is_mascaron_or_mask','gaze_conf','description'], faceRows)],
+            ['objects', `Objects (${{d.o.length}})`, makeTable(['node_id','zone','category','role','attachment','attach_conf','owner_figure_id','is_wreath_v2','is_painted_vessel_v2','description'], objRows)],
+            ['nodes', `All Nodes (${{d.n.length}})`, makeTable(['node_id','parent_id','zone','bbox','description'], nodeRows)],
+            ['relations', `Relations (${{d.r.length}})`, makeTable(['src_id','rel_type','dst_id'], relRows)],
+          ];
+
+          const tabBtns = tabs.map(([tid, lbl]) => {{
+            const act = tid === activeTab;
+            return `<button type='button' class='{uid}-tbtn' data-tab='${{tid}}' onclick="{uid}_tab('${{tid}}')" style='padding:6px 12px;border-radius:8px;border:1px solid #cbd5e1;cursor:pointer;font-size:12.5px;font-weight:600;background:${{act ? '#0f172a' : '#f1f5f9'}};color:${{act ? '#ffffff' : '#0f172a'}};'>${{lbl}}</button>`;
+          }}).join('');
+          const tabPanes = tabs.map(([tid, _, body]) => {{
+            const act = tid === activeTab;
+            return `<div class='{uid}-tpane' data-tab='${{tid}}' style='display:${{act ? 'block' : 'none'}};max-height:300px;overflow:auto;'>${{body}}</div>`;
+          }}).join('');
+
+          const bnote = String(v.border_text || '').trim();
+          const bhtml = bnote ? `<div style='margin-top:6px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;color:#334155;'><b>Border notes:</b> ${{esc(bnote.slice(0, 260))}}${{bnote.length > 260 ? '…' : ''}}</div>` : '';
+
+          document.getElementById('{uid}-out').innerHTML =
+            `<div style='display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;margin-top:8px;'>`
+            + `<div style='position:relative;display:inline-block;line-height:0;border-radius:10px;overflow:hidden;border:2px solid #334155;background:#0f172a;'>`
+            + `<img src='${{uri}}' style='height:340px;width:auto;display:block;'/>${{svg}}</div>`
+            + `<div style='flex:1;min-width:260px;font-size:13px;line-height:1.65;color:#0f172a;'>`
+            + `<h4 style='margin:0 0 6px 0;'>${{esc(shortName(st))}}</h4>`
+            + `<b>Technique:</b> ${{esc(v.technique)}} &nbsp;|&nbsp; <b>Shape:</b> ${{esc(v.carrier_shape)}} &nbsp;|&nbsp; <b>Figures:</b> ${{esc(v.num_figures)}}<br>`
+            + `<b>Layout:</b> <code>${{esc(v.layout_type)}}</code> (levels=${{esc(v.ground_level_count)}}, clusters=${{esc(v.num_y_clusters)}}, divider=${{esc(v.has_horizontal_divider_band)}}, conf=${{esc(v.layout_conf)}})<br>`
+            + `<b>Borders:</b> meander=<code>${{esc(v.has_meander_border)}}</code> &nbsp;|&nbsp; <b>Multi-level:</b> <code>${{esc(v.is_multi_level)}}</code><br>`
+            + `<b>Layer-1 Flags:</b> frontal_face=<code>${{esc(v.has_strict_frontal_face)}}</code>, held_wreath=<code>${{esc(v.has_held_wreath)}}</code>, painted_vessel=<code>${{esc(v.has_painted_vessel_in_scene)}}</code><br>`
+            + `<b>Extracted Graph:</b> ${{d.f.length}} figures · ${{d.fc.length}} faces · ${{d.o.length}} objects · ${{d.n.length}} nodes · ${{d.r.length}} relations`
+            + `${{bhtml}}</div></div>`
+            + `<div style='margin-top:12px;'><div style='display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;'>${{tabBtns}}</div>${{tabPanes}}</div>`;
+        }};
+
+        async function init() {{
+          const bin = Uint8Array.from(atob(SG_GZ_B64), c => c.charCodeAt(0));
+          const ds = new DecompressionStream('gzip');
+          const text = await new Response(new Blob([bin]).stream().pipeThrough(ds)).text();
+          SG = JSON.parse(text);
+          window.{uid}_upd();
+        }}
+        init().catch(err => {{
+          document.getElementById('{uid}-out').innerText = 'Failed to load scene graphs: ' + err;
+        }});
+      }})();
     </script>
     """
     display(HTML(html))
