@@ -136,7 +136,10 @@ def img_data_uri(stem: str, max_px: int = 220) -> str:
     return _B64_CACHE[key]
 
 
-def render_vase_grid_html(items, gold_set=None, cols: int = 5, title: str = "", subtitle: str = "") -> str:
+def render_vase_grid_html(
+    items, gold_set=None, cols: int = 5, title: str = "", subtitle: str = "",
+    *, image_height: int = 140, min_card_width: int | None = None, label_size: int = 11,
+) -> str:
     cards = []
     for it in items:
         st = it["stem"]
@@ -148,23 +151,28 @@ def render_vase_grid_html(items, gold_set=None, cols: int = 5, title: str = "", 
             icon = " ✅" if is_hit is True else (" ❌" if is_hit is False else "")
             badge = f"<span style='font-weight:700;color:{border};'>#{it['rank']}{icon}</span>"
         sc_txt = (
-            f"<span style='color:#475569;font-size:11px;'>score: {it['score']:.3f}</span>"
+            f"<span style='color:#475569;font-size:{label_size}px;'>score: {it['score']:.3f}</span>"
             if it.get("score") is not None
             else ""
         )
-        note_txt = f"<div style='font-size:11px;color:#334155;margin-top:2px;'>{it['note']}</div>" if it.get("note") else ""
-        uri = img_data_uri(st, 220)
+        note_txt = f"<div style='font-size:{label_size}px;color:#334155;margin-top:2px;'>{it['note']}</div>" if it.get("note") else ""
+        uri = img_data_uri(st, max(220, image_height))
         cards.append(
             f"<div style='border:2px solid {border};background:{bg};border-radius:10px;padding:6px;display:flex;flex-direction:column;'>"
             f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:12px;'>{badge}{sc_txt}</div>"
-            f"<div style='height:140px;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:6px;overflow:hidden;'>"
-            f"<img src='{uri}' style='max-height:140px;max-width:100%;object-fit:contain;'/></div>"
-            f"<div style='font-size:11px;font-weight:600;margin-top:5px;word-break:break-all;color:#0f172a;'>{short_name(st)}</div>"
+            f"<div style='height:{image_height}px;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:6px;overflow:hidden;'>"
+            f"<img src='{uri}' style='max-height:{image_height}px;max-width:100%;object-fit:contain;'/></div>"
+            f"<div style='font-size:{label_size}px;font-weight:600;margin-top:5px;word-break:break-all;color:#0f172a;'>{short_name(st)}</div>"
             f"{note_txt}</div>"
         )
     hdr = f"<h4 style='margin:10px 0 4px 0;color:#0f172a;'>{title}</h4>" if title else ""
     sub = f"<div style='color:#475569;font-size:13px;margin-bottom:8px;'>{subtitle}</div>" if subtitle else ""
-    grid = f"<div style='display:grid;grid-template-columns:repeat({cols}, minmax(0, 1fr));gap:10px;'>{''.join(cards)}</div>"
+    columns = (
+        f"repeat(auto-fill, minmax(min(100%, {min_card_width}px), 1fr))"
+        if min_card_width is not None
+        else f"repeat({cols}, minmax(0, 1fr))"
+    )
+    grid = f"<div style='display:grid;grid-template-columns:{columns};gap:10px;'>{''.join(cards)}</div>"
     return f"<div style='font-family:system-ui,sans-serif;'>{hdr}{sub}{grid}</div>"
 
 
@@ -320,6 +328,7 @@ def show_challenge_explorer() -> None:
     uid = "ce_" + uuid.uuid4().hex[:8]
     qs = ["q1", "q2", "q4", "q9", "q10"]
     btns, panes = [], []
+    card_layout = {"image_height": 250, "min_card_width": 220, "label_size": 14}
     for idx, q in enumerate(qs):
         active = idx == 0
         gold = GOLD[q]
@@ -331,18 +340,18 @@ def show_challenge_explorer() -> None:
         ]
         btns.append(
             f"<button class='{uid}-btn' data-q='{q}' onclick=\"{uid}_tab('{q}')\" "
-            f"style='padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;cursor:pointer;font-weight:600;font-size:13px;"
+            f"style='padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;cursor:pointer;font-weight:600;font-size:16px;"
             f"background:{'#1e293b' if active else '#f1f5f9'};color:{'#ffffff' if active else '#0f172a'};'>"
             f"{QUERIES[q]['title']}</button>"
         )
         hdr = (
-            f"<div style='background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;margin:10px 0;font-size:13px;color:#0f172a;'>"
+            f"<div style='background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;margin:10px 0;font-size:16px;color:#0f172a;'>"
             f"<b>Question:</b> {QUERIES[q]['query']}<br><b>Visual Rule:</b> {QUERIES[q]['criteria']}</div>"
         )
         body = (
             hdr
-            + render_vase_grid_html(pos_items, gold_set=gold, cols=5, title=f"Verified True Matches (showing {len(pos_items)} of {len(gold)})")
-            + render_vase_grid_html(neg_items, gold_set=gold, cols=5, title="Curated Near-Misses (Visually Tricky Non-Matches)")
+            + render_vase_grid_html(pos_items, gold_set=gold, title=f"Verified True Matches (showing {len(pos_items)} of {len(gold)})", **card_layout)
+            + render_vase_grid_html(neg_items, gold_set=gold, title="Curated Near-Misses (Visually Tricky Non-Matches)", **card_layout)
         )
         panes.append(f"<div id='{uid}-{q}' class='{uid}-pane' style='display:{'block' if active else 'none'};'>{body}</div>")
 
