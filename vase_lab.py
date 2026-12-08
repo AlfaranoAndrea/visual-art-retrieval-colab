@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import plotly.express as px
-from IPython.display import HTML, display
+from IPython.display import HTML, IFrame, display
 from PIL import Image, ImageDraw
 
 # Module-level state populated by setup()
@@ -255,20 +255,15 @@ def eval_ranking_exact(ranked_pairs, gold_set) -> dict[str, float]:
 VIEWER_URL = "https://alfaranoandrea.github.io/vsg-qwen38-xhigh-preview/"
 
 
-def show_interactive_viewer(height: int = 740) -> None:
+def show_interactive_viewer(height: int = 760) -> None:
     """Section 0: Embed the live interactive HTML Scene Graph viewer right inside Colab."""
-    html = f"""
-    <div style='font-family:system-ui,sans-serif;margin:4px 0;'>
-      <div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:13px;color:#334155;'>
-        <span><b>Interactive VisualSceneGraph Explorer</b> — Click any vase on the left rail and hover over nodes to inspect grounded boxes.</span>
-        <a href='{VIEWER_URL}' target='_blank' style='color:#2563eb;font-weight:600;text-decoration:none;'>Open fullscreen ↗</a>
-      </div>
-      <iframe src='{VIEWER_URL}' width='100%' height='{height}'
-              style='border:1px solid #334155;border-radius:12px;background:#0f172a;'
-              loading='lazy' allowfullscreen></iframe>
-    </div>
-    """
-    display(HTML(html))
+    display(HTML(
+        f"<div style='font-family:system-ui,sans-serif;display:flex;justify-content:space-between;align-items:center;margin:4px 0 6px 0;font-size:13px;color:#334155;'>"
+        f"<span><b>Interactive VisualSceneGraph Explorer</b> — Click any vase on the left rail and hover over nodes to inspect grounded boxes.</span>"
+        f"<a href='{VIEWER_URL}' target='_blank' style='color:#2563eb;font-weight:600;text-decoration:none;'>Open fullscreen ↗</a>"
+        f"</div>"
+    ))
+    display(IFrame(src=VIEWER_URL, width="100%", height=height))
 
 
 def show_challenge_explorer() -> None:
