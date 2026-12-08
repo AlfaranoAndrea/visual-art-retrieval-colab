@@ -76,7 +76,39 @@ def setup(repo_dir: str = "repo", data_dir: str = "vase_retrieval_250") -> None:
     ALL_STEMS = ev["stems"]
     VASE_LABELS = ev["vase_labels"]
     GOLD = {q: set(stems) for q, stems in ev["gold"].items()}
-    QUERIES = ev["queries"]
+    # Use clear, strictly visual & archaeologically neutral wording for all 5 search tasks
+    QUERIES = {
+        "q1": {
+            "title": "Task 1 — Three Draped Standing Figures",
+            "query": "Find vases showing three draped standing figures in a row with covered arms and no held objects.",
+            "short_clip": "vase painting with three draped standing figures in a row",
+            "criteria": "Three standing draped figures in a row, arms covered by drapery, holding no objects.",
+        },
+        "q2": {
+            "title": "Task 2 — Figure Holding a Wreath",
+            "query": "Find vases where a figure is holding a wreath in their hand.",
+            "short_clip": "vase painting of a figure holding a wreath in hand",
+            "criteria": "A wreath held in a hand (not only worn on the head or hanging in the background).",
+        },
+        "q4": {
+            "title": "Task 3 — Frontal Face",
+            "query": "Find vases depicting a face turned straight toward the viewer.",
+            "short_clip": "vase painting with a frontal face looking straight at the viewer",
+            "criteria": "Both eyes and nose facing directly forward (not profile or three-quarter view).",
+        },
+        "q9": {
+            "title": "Task 4 — Vessel Painted Inside the Scene",
+            "query": "Find vases that show another vessel painted inside the figural scene.",
+            "short_clip": "vase painting showing a cup, jug, or vessel painted inside the scene",
+            "criteria": "A vessel depicted within the painted scene itself (not the physical vase being photographed).",
+        },
+        "q10": {
+            "title": "Task 5 — Multiple Ground Levels",
+            "query": "Find vases where figures stand on multiple staggered ground levels inside one unified scene.",
+            "short_clip": "vase painting where figures stand on multiple ground levels in one unified scene",
+            "criteria": "Figures placed at different heights inside one unified scene (not separated by horizontal divider bands).",
+        },
+    }
     METHODS = ev["methods"]
     SQL_PLANS = ev["sql_plans"]
 
