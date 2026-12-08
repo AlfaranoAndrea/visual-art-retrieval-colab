@@ -16,6 +16,7 @@ import sqlite3
 import time
 import uuid
 import zipfile
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -893,47 +894,92 @@ def show_sql_sandbox() -> None:
     display(HTML(html))
 
 
-def show_rrf_tuner(rrf_fn) -> None:
-    """Ch. 6: Pure HTML + Colab callback Live 3-Way RRF Branch & k Tuner."""
+def compute_live_rrf(question: str, k: int = 60, use_b1=True, use_b2=True, use_b3=True):
+    """Fuse the selected live SQL rankings and stored cropped-image ranking."""
+    branches = []
+    if use_b1:
+        branches.append(LIVE_SQL_RANKINGS["sql_v2_soft"][question])
+    if use_b2:
+        branches.append(LIVE_SQL_RANKINGS["permissive_fts_v2"][question])
+    if use_b3:
+        branches.append(METHODS["v2 Pixel-Crop SQL (Branch 3)"]["rankings"][question])
+
+    scores = defaultdict(float)
+    for ranking in branches:
+        for rank, (stem, _) in enumerate(ranking, start=1):
+            scores[stem] += 1.0 / (k + rank)
+    return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+
+
+def _rrf_benchmark(question_keys, rank_question):
+    rows = []
+    average_precisions = []
+    for number, question in enumerate(question_keys, start=1):
+        metrics = eval_ranking_exact(rank_question(question), GOLD[question])
+        title = QUERIES[question]["title"].removeprefix(f"Task {number} — ")
+        average_precisions.append(metrics["AP"])
+        rows.append({
+            "Question": f"Q{number} · {title}",
+            "Top 5": f"{metrics['Top 5']:.1%}",
+            "1st Hit": round(metrics["1st Hit"], 1),
+            "AP": round(metrics["AP"], 3),
+        })
+    return pd.DataFrame(rows), float(np.mean(average_precisions))
+
+
+def show_live_rrf(question_keys) -> None:
+    """Show the fused ranking's scores and controls for comparing branches."""
+    question_keys = tuple(question_keys)
+    if any(not rankings.get(q) for rankings in LIVE_SQL_RANKINGS.values() for q in question_keys):
+        print("Run the SQL and FTS5 search in Section 3.2 before running rank fusion.")
+        return
+
+    results, live_map = _rrf_benchmark(question_keys, compute_live_rrf)
+    reference = METHODS["v2 3-Way RRF Ensemble (0 VLM)"]["rankings"]
+    reference_map = np.mean([eval_ranking_exact(reference[q], GOLD[q])["AP"] for q in question_keys])
+    display(HTML(_df_to_styled_html(results)))
+    print(f"Live mAP: {live_map:.3f} | Stored reference mAP: {reference_map:.3f}")
+    show_rrf_tuner(compute_live_rrf, question_keys=question_keys)
+
+
+def show_rrf_tuner(rrf_fn, *, question_keys=("q1", "q2", "q4", "q9", "q10")) -> None:
+    """Let readers compare the effect of branches and rank weighting in Colab."""
     uid = "rrf_" + uuid.uuid4().hex[:8]
     cb_name = f"vlab_{uid}_tune"
 
     def _render_rrf(k: int, b1: bool, b2: bool, b3: bool) -> str:
         if not (b1 or b2 or b3):
             return "<div style='color:#dc2626;font-weight:600;padding:8px;'>Enable at least one branch.</div>"
-        rows = []
-        for q in ["q1", "q2", "q4", "q9", "q10"]:
-            rk = rrf_fn(q, int(k), bool(b1), bool(b2), bool(b3))
-            m = eval_ranking_exact(rk, GOLD[q])
-            rows.append({"Challenge": q.upper(), "P": len(GOLD[q]), **{mk: round(mv, 3) for mk, mv in m.items()}})
-        df_r = pd.DataFrame(rows)
-        macro = df_r[["Top 1", "Top 5", "Top 10", "Top 20", "MRR", "AP"]].mean()
+        results, mean_ap = _rrf_benchmark(question_keys, lambda q: rrf_fn(q, k, b1, b2, b3))
         banner = (
             f"<div style='background:#eff6ff;border:1px solid #3b82f6;border-radius:10px;padding:10px 14px;margin:8px 0;color:#0f172a;'>"
-            f"<b>LIVE RRF (k={k}) Macro across All 250 Vases × 5 Challenges:</b> &nbsp; "
-            f"<b>mAP = {macro['AP']:.3f}</b> &nbsp;|&nbsp; MRR = {macro['MRR']:.3f} &nbsp;|&nbsp; "
-            f"Hit@1 = {macro['Top 1']:.1%} &nbsp;|&nbsp; R@5 = {macro['Top 5']:.1%} &nbsp;|&nbsp; R@10 = {macro['Top 10']:.1%}"
+            f"<b>Mean Average Precision across the questions: {mean_ap:.3f}</b> (k = {k})"
             f"</div>"
         )
-        return banner + _df_to_styled_html(df_r, 10)
+        return banner + _df_to_styled_html(results)
 
     has_cb = _register_cb(cb_name, lambda k, b1, b2, b3: HTML(_render_rrf(int(k), bool(b1), bool(b2), bool(b3))))
     init_html = _render_rrf(60, True, True, True)
 
     cta = _widget_cta_header(
-        "Tune the Consensus! — Combine the 3 Search Branches Live",
-        "Toggle individual branches on and off or drag the slider to watch how combining complementary signals lifts accuracy.",
+        "Compare the three search methods",
+        "Switch off one method and compare the results. Lower k gives the top ranks more weight relative to lower ranks.",
     )
+    if not has_cb:
+        cta = _widget_cta_header(
+            "Compare the three search methods",
+            "Run this cell in a connected Colab runtime to use the checkboxes and slider.",
+        )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
       {cta}
       <div style='display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:8px;'>
-        <label style='font-size:13px;font-weight:600;'>RRF k: <span id='{uid}-kv' style='color:#2563eb;'>60</span>
+        <label style='font-size:13px;font-weight:600;'>Rank weighting (k): <span id='{uid}-kv' style='color:#2563eb;'>60</span>
           <input id='{uid}-k' type='range' min='5' max='120' step='5' value='60' oninput="document.getElementById('{uid}-kv').textContent=this.value" onchange="{uid}_upd()" style='width:180px;vertical-align:middle;'/>
         </label>
-        <label style='font-size:13px;'><input id='{uid}-b1' type='checkbox' checked onchange="{uid}_upd()"/> Branch 1: Live SQL Soft</label>
-        <label style='font-size:13px;'><input id='{uid}-b2' type='checkbox' checked onchange="{uid}_upd()"/> Branch 2: Live FTS5 SQL</label>
-        <label style='font-size:13px;'><input id='{uid}-b3' type='checkbox' checked onchange="{uid}_upd()"/> Branch 3: Pixel-Crop SQL</label>
+        <label style='font-size:13px;'><input id='{uid}-b1' type='checkbox' checked onchange="{uid}_upd()"/> 1. Scene-graph rules</label>
+        <label style='font-size:13px;'><input id='{uid}-b2' type='checkbox' checked onchange="{uid}_upd()"/> 2. Keyword search</label>
+        <label style='font-size:13px;'><input id='{uid}-b3' type='checkbox' checked onchange="{uid}_upd()"/> 3. Image crops</label>
       </div>
       <div id='{uid}-out'>{init_html}</div>
     </div>
