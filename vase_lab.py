@@ -16,6 +16,7 @@ import sqlite3
 import time
 import uuid
 import zipfile
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +27,8 @@ from PIL import Image, ImageDraw
 
 # Module-level state populated by setup()
 DATA_DIR: Path = Path("vase_retrieval_250")
-DB_PATH: Path = DATA_DIR / "vsg_250_v2.db"
+DB_PATH: Path = DATA_DIR / "vsg_250_pure_graph_v2.db"
+PHRASE_Z_PATH: Path = DATA_DIR / "pure_kg_v2_phrase_z.npz"
 IMG_DIR: Path = DATA_DIR / "images"
 ALL_STEMS: list[str] = []
 VASE_LABELS: dict[str, str] = {}
@@ -34,11 +36,12 @@ GOLD: dict[str, set[str]] = {}
 QUERIES: dict[str, dict] = {}
 METHODS: dict[str, dict] = {}
 SQL_PLANS: dict[str, dict] = {}
-LIVE_SQL_RANKINGS: dict[str, dict] = {"sql_v2_soft": {}, "permissive_fts_v2": {}}
+LIVE_SQL_RANKINGS: dict[str, dict] = {"llm2queryKG_v2": {}}
 LIVE_CLIP_NAME = "Live CLIP (ViT-B/32, Colab)"
 con: sqlite3.Connection | None = None
 df_vases: pd.DataFrame | None = None
 _B64_CACHE: dict[tuple[str, int], str] = {}
+_Z_INDEX: dict = {}
 
 
 def _in_colab() -> bool:
@@ -58,16 +61,211 @@ def _register_cb(name: str, fn) -> bool:
         return False
 
 
+def _register_pure_kg_udfs(conn: sqlite3.Connection, npz_path: Path) -> None:
+    """Register the 5 generic 2D geometry UDFs and 3 z-scored TEXT_Z UDFs on SQLite."""
+    global _Z_INDEX
+    zdata = np.load(npz_path, allow_pickle=True)
+    phrases = [str(p) for p in zdata["phrases"].tolist()]
+    phrase_to_idx = {p: i for i, p in enumerate(phrases)}
+    phrase_lower_to_idx = {p.strip().lower(): i for i, p in enumerate(phrases)}
+    node_keys = [str(k) for k in zdata["node_keys"].tolist()]
+    node_key_to_row = {k: i for i, k in enumerate(node_keys)}
+    node_stems = [str(s) for s in zdata["node_stems"].tolist()]
+    node_zones = [str(z) for z in zdata["node_zones"].tolist()]
+    vase_stems = [str(s) for s in zdata["vase_stems"].tolist()]
+    vase_to_row = {s: i for i, s in enumerate(vase_stems)}
+    node_z = np.asarray(zdata["node_z"], dtype=np.float32)
+    vase_z = np.asarray(zdata["vase_z"], dtype=np.float32)
+
+    stem_rows: dict[str, list[int]] = defaultdict(list)
+    stem_zone_rows: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for idx, (st, zn) in enumerate(zip(node_stems, node_zones)):
+        stem_rows[st].append(idx)
+        stem_zone_rows[(st, zn.lower())].append(idx)
+
+    _Z_INDEX = {
+        "phrases": phrases,
+        "phrase_to_idx": phrase_to_idx,
+        "phrase_lower_to_idx": phrase_lower_to_idx,
+        "node_key_to_row": node_key_to_row,
+        "vase_to_row": vase_to_row,
+        "node_z": node_z,
+        "vase_z": vase_z,
+        "stem_rows": dict(stem_rows),
+        "stem_zone_rows": dict(stem_zone_rows),
+    }
+
+    # Build lightweight fallback token map from DB descriptions for ad-hoc user edits in the Sandbox
+    node_desc_map: dict[str, str] = {}
+    vase_desc_map: dict[str, list[str]] = defaultdict(list)
+    for st, nid, desc in conn.execute("SELECT stem, node_id, description FROM nodes"):
+        txt = (desc or "").lower()
+        node_desc_map[f"{st}::{nid}"] = txt
+        vase_desc_map[st].append(txt)
+    vase_text_map = {st: " ".join(parts) for st, parts in vase_desc_map.items()}
+
+    def _pidx(phrase: str | None) -> int | None:
+        if not phrase:
+            return None
+        idx = phrase_to_idx.get(phrase)
+        if idx is not None:
+            return idx
+        return phrase_lower_to_idx.get(phrase.strip().lower())
+
+    def _fallback_overlap(text: str, phrase: str) -> float:
+        toks = [t for t in phrase.lower().replace(",", " ").split() if len(t) >= 3]
+        if not toks or not text:
+            return 0.0
+        hits = sum(1 for t in toks if t in text)
+        return (hits / len(toks)) * 2.5
+
+    def text_z(stem, node_id, phrase) -> float:
+        if not stem or not node_id or not phrase:
+            return 0.0
+        pidx = _pidx(str(phrase))
+        key = f"{stem}::{node_id}"
+        if pidx is not None:
+            ridx = node_key_to_row.get(key)
+            if ridx is not None:
+                return float(node_z[ridx, pidx])
+            return 0.0
+        return _fallback_overlap(node_desc_map.get(key, ""), str(phrase))
+
+    def max_node_text_z(stem, phrase, zone=None) -> float:
+        if not stem or not phrase:
+            return 0.0
+        pidx = _pidx(str(phrase))
+        st = str(stem)
+        zn = (str(zone).strip().lower() if zone is not None else "")
+        if pidx is not None:
+            rows = stem_zone_rows.get((st, zn), []) if zn else stem_rows.get(st, [])
+            if not rows:
+                return 0.0
+            return float(np.max(node_z[rows, pidx]))
+        return _fallback_overlap(vase_text_map.get(st, ""), str(phrase))
+
+    def vase_text_z(stem, phrase) -> float:
+        if not stem or not phrase:
+            return 0.0
+        pidx = _pidx(str(phrase))
+        st = str(stem)
+        if pidx is not None:
+            ridx = vase_to_row.get(st)
+            if ridx is not None:
+                return float(vase_z[ridx, pidx])
+            return 0.0
+        return _fallback_overlap(vase_text_map.get(st, ""), str(phrase))
+
+    def bbox_iou(x1, y1, x2, y2, ax1, ay1, ax2, ay2) -> float:
+        vals = (x1, y1, x2, y2, ax1, ay1, ax2, ay2)
+        if any(v is None for v in vals):
+            return 0.0
+        ix1, iy1 = max(x1, ax1), max(y1, ay1)
+        ix2, iy2 = min(x2, ax2), min(y2, ay2)
+        iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+        inter = iw * ih
+        a1 = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        a2 = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+        union = a1 + a2 - inter
+        return float(inter / union) if union > 0 else 0.0
+
+    def bbox_intersects(x1, y1, x2, y2, ax1, ay1, ax2, ay2) -> int:
+        vals = (x1, y1, x2, y2, ax1, ay1, ax2, ay2)
+        if any(v is None for v in vals):
+            return 0
+        return int(max(x1, ax1) < min(x2, ax2) and max(y1, ay1) < min(y2, ay2))
+
+    def bbox_contains(x1, y1, x2, y2, ax1, ay1, ax2, ay2) -> int:
+        vals = (x1, y1, x2, y2, ax1, ay1, ax2, ay2)
+        if any(v is None for v in vals):
+            return 0
+        cx, cy = 0.5 * (ax1 + ax2), 0.5 * (ay1 + ay2)
+        return int(x1 <= cx <= x2 and y1 <= cy <= y2)
+
+    def bbox_dist(x1, y1, x2, y2, ax1, ay1, ax2, ay2) -> float:
+        vals = (x1, y1, x2, y2, ax1, ay1, ax2, ay2)
+        if any(v is None for v in vals):
+            return 9999.0
+        cx1, cy1 = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        cx2, cy2 = 0.5 * (ax1 + ax2), 0.5 * (ay1 + ay2)
+        return float(math.hypot(cx1 - cx2, cy1 - cy2))
+
+    def count_clusters_1d(vals_csv, gap) -> int:
+        if not vals_csv:
+            return 0
+        try:
+            nums = sorted(float(x) for x in str(vals_csv).split(",") if x.strip() != "")
+        except ValueError:
+            return 0
+        if not nums:
+            return 0
+        g = float(gap) if gap is not None else 80.0
+        clusters = 1
+        for prev, cur in zip(nums, nums[1:]):
+            if cur - prev >= g:
+                clusters += 1
+        return clusters
+
+    conn.create_function("TEXT_Z", 3, text_z)
+    conn.create_function("MAX_NODE_TEXT_Z", 2, lambda s, p: max_node_text_z(s, p, None))
+    conn.create_function("MAX_NODE_TEXT_Z", 3, max_node_text_z)
+    conn.create_function("VASE_TEXT_Z", 2, vase_text_z)
+    conn.create_function("BBOX_IOU", 8, bbox_iou)
+    conn.create_function("BBOX_INTERSECTS", 8, bbox_intersects)
+    conn.create_function("BBOX_CONTAINS", 8, bbox_contains)
+    conn.create_function("BBOX_DIST", 8, bbox_dist)
+    conn.create_function("COUNT_CLUSTERS_1D", 2, count_clusters_1d)
+
+
+def build_pure_kg_v2_sql(plan: dict) -> str:
+    """Assemble a clean, self-contained SQLite query string for a PureGraphPlan."""
+    with_sql = (plan.get("with_sql") or "").strip()
+    criteria = plan.get("criteria") or []
+    crit_sum = " + ".join(f"(CASE WHEN ({c['sql_expr']}) THEN 1 ELSE 0 END)" for c in criteria) or "0"
+    rank_sql = (plan.get("rank_sql") or "0.0").strip()
+    prefix = (with_sql + "\n") if with_sql else ""
+    return (
+        f"{prefix}SELECT v.stem,\n"
+        f"       ({crit_sum}) * 1000.0 + ({rank_sql}) AS score\n"
+        f"FROM vases v\n"
+        f"ORDER BY score DESC, v.stem ASC"
+    )
+
+
+def run_pure_kg_v2_plan(plan: dict, conn: sqlite3.Connection | None = None) -> list[tuple[str, float]]:
+    """Execute a PureGraphPlan (with_sql + atomic criteria + rank_sql) on Pure KG v2."""
+    c = conn or con
+    assert c is not None, "Call lab.setup() before executing SQL plans."
+    with_sql = (plan.get("with_sql") or "").strip()
+    criteria = plan.get("criteria") or []
+    rank_sql = (plan.get("rank_sql") or "0.0").strip()
+    crit_cols = ", ".join(f"CASE WHEN ({cr['sql_expr']}) THEN 1 ELSE 0 END AS c{i}" for i, cr in enumerate(criteria))
+    select_bits = f", {crit_cols}" if crit_cols else ""
+    sql = f"{with_sql}\nSELECT v.stem, ({rank_sql}) AS tie_score{select_bits} FROM vases v"
+    rows = c.execute(sql).fetchall()
+    scored = []
+    for row in rows:
+        stem = str(row[0])
+        tie = float(row[1]) if row[1] is not None else 0.0
+        bits = tuple(int(bool(x)) for x in row[2:])
+        passed = sum(bits)
+        comp = passed * 1000.0 + tie
+        scored.append((passed, tie, bits, stem, comp))
+    scored.sort(key=lambda x: (-x[0], -x[1], tuple(-b for b in x[2]), x[3]))
+    return [(x[3], round(x[4], 6)) for x in scored]
+
+
 def setup(repo_dir: str = "repo", data_dir: str = "vase_retrieval_250") -> None:
-    """Extract all 250 museum vase images + vsg_250_v2.db + full_eval_250.json."""
-    global DATA_DIR, DB_PATH, IMG_DIR, ALL_STEMS, VASE_LABELS, GOLD, QUERIES, METHODS, SQL_PLANS, con, df_vases
+    """Extract all 250 museum vase images + vsg_250_pure_graph_v2.db + pure_kg_v2_phrase_z.npz + full_eval_250.json."""
+    global DATA_DIR, DB_PATH, PHRASE_Z_PATH, IMG_DIR, ALL_STEMS, VASE_LABELS, GOLD, QUERIES, METHODS, SQL_PLANS, con, df_vases
     DATA_DIR = Path(data_dir)
-    DB_PATH = DATA_DIR / "vsg_250_v2.db"
+    DB_PATH = DATA_DIR / "vsg_250_pure_graph_v2.db"
+    PHRASE_Z_PATH = DATA_DIR / "pure_kg_v2_phrase_z.npz"
     IMG_DIR = DATA_DIR / "images"
     zip_path = Path(repo_dir) / "colab_bundle.zip"
     assert zip_path.exists(), f"Bundle not found at {zip_path}. Clone the repo first."
 
-    if not DB_PATH.exists() or not (DATA_DIR / "full_eval_250.json").exists():
+    if not DB_PATH.exists() or not PHRASE_Z_PATH.exists() or not (DATA_DIR / "full_eval_250.json").exists():
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(DATA_DIR)
@@ -113,11 +311,17 @@ def setup(repo_dir: str = "repo", data_dir: str = "vase_retrieval_250") -> None:
     SQL_PLANS = ev["sql_plans"]
 
     con = sqlite3.connect(DB_PATH)
+    _register_pure_kg_udfs(con, PHRASE_Z_PATH)
     df_vases = pd.read_sql_query("SELECT * FROM vases ORDER BY stem", con)
 
     missing = [s for s in ALL_STEMS if not (IMG_DIR / f"{s}.jpg").exists()]
     assert len(ALL_STEMS) == 250 and len(df_vases) == 250 and not missing, f"Missing {len(missing)} images"
-    print(f"Ready! Loaded all {len(ALL_STEMS)} museum vases + SQLite DB ({DB_PATH.stat().st_size/1e6:.1f} MB).")
+    n_nodes = con.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
+    n_rels = con.execute("SELECT COUNT(*) FROM relations").fetchone()[0]
+    print(
+        f"Ready! Loaded all {len(ALL_STEMS)} museum vases + Pure KG v2 SQLite DB "
+        f"({DB_PATH.stat().st_size/1e6:.1f} MB | {n_nodes:,} nodes | {n_rels:,} relations | 3 lossless tables)."
+    )
     print("Challenge gold counts:", {q.upper(): len(g) for q, g in GOLD.items()})
 
 
@@ -617,46 +821,35 @@ def show_embedding_gallery() -> None:
 
 
 def show_scene_graph_inspector() -> None:
-    """Ch. 4: 100% client-side HTML + SVG Layer Overlay + Tabbed SQLite Scene-Graph Inspector (ALL 250 Vases!)."""
+    """Section 3.2: 100% client-side HTML + SVG Layer Overlay + Tabbed Pure KG v2 Inspector (ALL 250 Vases!)."""
     import gzip
 
     uid = "sg_" + uuid.uuid4().hex[:8]
     cur = con.cursor()
-    v_cols = [
-        "technique", "carrier_shape", "num_figures", "layout_type", "ground_level_count",
-        "num_y_clusters", "has_horizontal_divider_band", "layout_conf", "has_meander_border",
-        "is_multi_level", "has_strict_frontal_face", "has_held_wreath",
-        "has_painted_vessel_in_scene", "border_text",
-    ]
-    v_by_stem = df_vases.set_index("stem")
 
     def _clean(val):
-        if pd.isna(val):
+        if val is None or (isinstance(val, float) and math.isnan(val)):
             return ""
         return val.item() if hasattr(val, "item") else val
 
     sg_all: dict[str, dict] = {}
     thumbs: dict[str, str] = {}
     for st in ALL_STEMS:
-        vr = v_by_stem.loc[st]
-        sg_all[st] = {
-            "v": {k: _clean(vr[k]) if k in vr else "" for k in v_cols},
-            "f": [[_clean(x) for x in row] for row in cur.execute(
-                "SELECT node_id,pos_idx,gender,age,bearded,winged,posture,attire,arms_muffled,has_bare_arm,has_held_object,facing,gaze,held_objects,x1,y1,x2,y2 FROM figures WHERE stem=? ORDER BY pos_idx", (st,)
-            ).fetchall()],
-            "fc": [[_clean(x) for x in row] for row in cur.execute(
-                "SELECT node_id,zone,gaze_angle,both_eyes_visible,bearded,is_mascaron_or_mask,gaze_conf,description,x1,y1,x2,y2 FROM faces WHERE stem=?", (st,)
-            ).fetchall()],
-            "o": [[_clean(x) for x in row] for row in cur.execute(
-                "SELECT node_id,zone,category,role,attachment,attach_conf,owner_figure_id,is_wreath_v2,is_painted_vessel_v2,description,x1,y1,x2,y2 FROM objects WHERE stem=?", (st,)
-            ).fetchall()],
-            "n": [[_clean(x) for x in row] for row in cur.execute(
-                "SELECT node_id,parent_id,zone,x1,y1,x2,y2,description FROM nodes WHERE stem=?", (st,)
-            ).fetchall()],
-            "r": [[_clean(x) for x in row] for row in cur.execute(
-                "SELECT src_id,rel_type,dst_id FROM relations WHERE stem=?", (st,)
-            ).fetchall()],
-        }
+        nodes_rows = [
+            [_clean(x) for x in row]
+            for row in cur.execute(
+                "SELECT node_id, parent_id, zone, node_type, x1, y1, x2, y2, description FROM nodes WHERE stem=?",
+                (st,),
+            ).fetchall()
+        ]
+        rels_rows = [
+            [_clean(x) for x in row]
+            for row in cur.execute(
+                "SELECT src_id, rel_type, dst_id FROM relations WHERE stem=?",
+                (st,),
+            ).fetchall()
+        ]
+        sg_all[st] = {"n": nodes_rows, "r": rels_rows}
         tkey = (st, 220, 65)
         if tkey not in _B64_CACHE:
             im = Image.open(IMG_DIR / f"{st}.jpg").convert("RGB")
@@ -669,15 +862,15 @@ def show_scene_graph_inspector() -> None:
     sg_gz_b64 = base64.b64encode(gzip.compress(json.dumps(sg_all, separators=(",", ":")).encode("utf-8"))).decode("ascii")
     thumbs_json = json.dumps(thumbs, separators=(",", ":"))
 
-    shape_map = dict(zip(df_vases["stem"], df_vases["carrier_shape"].fillna("?")))
+    default_stem = "images__yuag_1938" if "images__yuag_1938" in ALL_STEMS else ALL_STEMS[0]
     v_opts = "".join(
-        f"<option value='{s}' {'selected' if s == 'images__yuag_1938' else ''}>{short_name(s)} ({shape_map.get(s, '?')})</option>"
+        f"<option value='{s}' {'selected' if s == default_stem else ''}>{short_name(s)} ({len(sg_all[s]['n'])} nodes · {len(sg_all[s]['r'])} rels)</option>"
         for s in ALL_STEMS
     )
 
     cta = _widget_cta_header(
-        "Inspect Any of the 250 Vases! — Toggle Scene-Graph Layers Live",
-        "Pick any of the 250 photographs from the menu and toggle Figures, Faces, Objects, or All Nodes to inspect the extracted boxes and complete structured metadata.",
+        "Inspect Any of the 250 Vases! — Pure KG v2 Scene-Graph Inspector",
+        "Pick any vase to explore its lossless 3-table Pure KG v2 graph: toggle node_type layers (Entities, Parts, Scene Containers, Borders) and inspect semantic + spatial relations.",
     )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
@@ -690,21 +883,21 @@ def show_scene_graph_inspector() -> None:
       {cta}
       <div style='display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px;'>
         <label style='font-size:13px;font-weight:600;color:#0f172a;'>Vase (all 250):
-          <select id='{uid}-v' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;max-width:340px;'>{v_opts}</select>
+          <select id='{uid}-v' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;max-width:360px;'>{v_opts}</select>
         </label>
-        <label style='font-size:13px;color:#0f172a;'><input id='{uid}-f' type='checkbox' checked onchange="{uid}_layers()"/> Figures (cyan)</label>
-        <label style='font-size:13px;color:#0f172a;'><input id='{uid}-fc' type='checkbox' checked onchange="{uid}_layers()"/> Faces (yellow)</label>
-        <label style='font-size:13px;color:#0f172a;'><input id='{uid}-o' type='checkbox' checked onchange="{uid}_layers()"/> Objects (lime)</label>
-        <label style='font-size:13px;color:#0f172a;'><input id='{uid}-n' type='checkbox' onchange="{uid}_layers()"/> All Nodes (pink)</label>
+        <label style='font-size:13px;color:#0f172a;'><input id='{uid}-ent' type='checkbox' checked onchange="{uid}_layers()"/> Entities (cyan)</label>
+        <label style='font-size:13px;color:#0f172a;'><input id='{uid}-part' type='checkbox' checked onchange="{uid}_layers()"/> Parts (yellow)</label>
+        <label style='font-size:13px;color:#0f172a;'><input id='{uid}-sc' type='checkbox' checked onchange="{uid}_layers()"/> Scene Containers (amber)</label>
+        <label style='font-size:13px;color:#0f172a;'><input id='{uid}-brd' type='checkbox' onchange="{uid}_layers()"/> Borders &amp; Carrier (pink)</label>
       </div>
-      <div id='{uid}-out' style='color:#64748b;font-size:13px;padding:8px;'>Loading 250 scene graphs…</div>
+      <div id='{uid}-out' style='color:#64748b;font-size:13px;padding:8px;'>Loading 250 Pure KG v2 scene graphs…</div>
     </div>
     <script>
       (function() {{
         const SG_GZ_B64 = "{sg_gz_b64}";
         const THUMBS = {thumbs_json};
         let SG = null;
-        let activeTab = 'figures';
+        let activeTab = 'entities';
 
         function esc(s) {{
           return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -719,16 +912,16 @@ def show_scene_graph_inspector() -> None:
           const trs = rows.map(r => `<tr>${{r.map(c => `<td>${{esc(c)}}</td>`).join('')}}</tr>`).join('');
           return `<div class='{uid}-tbl' style='overflow-x:auto;'><table><thead><tr>${{th}}</tr></thead><tbody>${{trs}}</tbody></table></div>`;
         }}
-        function svgLayer(rows, cls, color, xi, lblIdx, visible) {{
+        function svgLayer(rows, cls, color, visible) {{
           const items = [];
           for (const r of rows) {{
-            const x1 = Number(r[xi]), y1 = Number(r[xi+1]), x2 = Number(r[xi+2]), y2 = Number(r[xi+3]);
+            const x1 = Number(r[4]), y1 = Number(r[5]), x2 = Number(r[6]), y2 = Number(r[7]);
             if (!Number.isFinite(x1) || !Number.isFinite(x2) || (x1 === 0 && x2 === 0)) continue;
             const w = Math.max(1, x2 - x1), h = Math.max(1, y2 - y1);
-            const lbl = esc(String(r[lblIdx] || '').slice(0, 20));
+            const lbl = esc(String(r[0] || '').slice(0, 22));
             items.push(`<rect x='${{x1.toFixed(1)}}' y='${{y1.toFixed(1)}}' width='${{w.toFixed(1)}}' height='${{h.toFixed(1)}}' fill='none' stroke='${{color}}' stroke-width='4' vector-effect='non-scaling-stroke'/>`);
             if (lbl) {{
-              items.push(`<text x='${{(x1+4).toFixed(1)}}' y='${{Math.max(20, y1-6).toFixed(1)}}' fill='${{color}}' font-size='24' font-weight='700' font-family='system-ui,sans-serif' style='paint-order:stroke;stroke:#0f172a;stroke-width:5px;'>${{lbl}}</text>`);
+              items.push(`<text x='${{(x1+4).toFixed(1)}}' y='${{Math.max(20, y1-6).toFixed(1)}}' fill='${{color}}' font-size='22' font-weight='700' font-family='system-ui,sans-serif' style='paint-order:stroke;stroke:#0f172a;stroke-width:5px;'>${{lbl}}</text>`);
             }}
           }}
           return `<g class='{uid}-${{cls}}' style='display:${{visible ? 'inline' : 'none'}};'>${{items.join('')}}</g>`;
@@ -736,7 +929,7 @@ def show_scene_graph_inspector() -> None:
 
         window.{uid}_layers = function() {{
           const root = document.getElementById('{uid}-out');
-          const map = {{fig: '{uid}-f', face: '{uid}-fc', obj: '{uid}-o', node: '{uid}-n'}};
+          const map = {{ent: '{uid}-ent', part: '{uid}-part', sc: '{uid}-sc', brd: '{uid}-brd'}};
           for (const [k, cid] of Object.entries(map)) {{
             const show = document.getElementById(cid).checked;
             root.querySelectorAll('.{uid}-' + k).forEach(el => {{ el.style.display = show ? 'inline' : 'none'; }});
@@ -761,32 +954,36 @@ def show_scene_graph_inspector() -> None:
           const st = document.getElementById('{uid}-v').value;
           const d = SG[st];
           if (!d) return;
-          const showFig = document.getElementById('{uid}-f').checked;
-          const showFace = document.getElementById('{uid}-fc').checked;
-          const showObj = document.getElementById('{uid}-o').checked;
-          const showNode = document.getElementById('{uid}-n').checked;
-          const v = d.v;
+          const showEnt = document.getElementById('{uid}-ent').checked;
+          const showPart = document.getElementById('{uid}-part').checked;
+          const showSc = document.getElementById('{uid}-sc').checked;
+          const showBrd = document.getElementById('{uid}-brd').checked;
           const uri = THUMBS[st] || '';
 
+          const ents = d.n.filter(r => r[3] === 'entity');
+          const parts = d.n.filter(r => r[3] === 'part');
+          const scs = d.n.filter(r => r[3] === 'scene_container');
+          const brds = d.n.filter(r => r[3] === 'border' || r[3] === 'carrier');
+          const carriers = d.n.filter(r => r[3] === 'carrier');
+          const spatialRels = d.r.filter(r => r[1] === 'immediately_left_of' || r[1] === 'above');
+          const semRels = d.r.filter(r => r[1] !== 'immediately_left_of' && r[1] !== 'above');
+
           const svg = `<svg viewBox='0 0 1000 1000' preserveAspectRatio='none' style='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;'>`
-            + svgLayer(d.n, 'node', '#f472b6', 3, 0, showNode)
-            + svgLayer(d.f, 'fig', '#22d3ee', 14, 0, showFig)
-            + svgLayer(d.o, 'obj', '#84cc16', 10, 2, showObj)
-            + svgLayer(d.fc, 'face', '#facc15', 8, 2, showFace)
+            + svgLayer(brds, 'brd', '#f472b6', showBrd)
+            + svgLayer(scs, 'sc', '#fb923c', showSc)
+            + svgLayer(ents, 'ent', '#22d3ee', showEnt)
+            + svgLayer(parts, 'part', '#facc15', showPart)
             + `</svg>`;
 
-          const figRows = d.f.map(r => r.slice(0, 14));
-          const faceRows = d.fc.map(r => r.slice(0, 8));
-          const objRows = d.o.map(r => r.slice(0, 10));
-          const nodeRows = d.n.map(r => [r[0], r[1], r[2], `[${{r[3]}}, ${{r[4]}}, ${{r[5]}}, ${{r[6]}}]`, r[7]]);
-          const relRows = d.r;
+          const fmtNode = r => [r[0], r[1], r[2], `[${{r[4]}}, ${{r[5]}}, ${{r[6]}}, ${{r[7]}}]`, r[8]];
+          const fmtNodeWithType = r => [r[0], r[3], r[1], r[2], `[${{r[4]}}, ${{r[5]}}, ${{r[6]}}, ${{r[7]}}]`, r[8]];
 
           const tabs = [
-            ['figures', `Figures (${{d.f.length}})`, makeTable(['node_id','pos_idx','gender','age','bearded','winged','posture','attire','arms_muffled','has_bare_arm','has_held_object','facing','gaze','held_objects'], figRows)],
-            ['faces', `Faces (${{d.fc.length}})`, makeTable(['node_id','zone','gaze_angle','both_eyes_visible','bearded','is_mascaron_or_mask','gaze_conf','description'], faceRows)],
-            ['objects', `Objects (${{d.o.length}})`, makeTable(['node_id','zone','category','role','attachment','attach_conf','owner_figure_id','is_wreath_v2','is_painted_vessel_v2','description'], objRows)],
-            ['nodes', `All Nodes (${{d.n.length}})`, makeTable(['node_id','parent_id','zone','bbox','description'], nodeRows)],
-            ['relations', `Relations (${{d.r.length}})`, makeTable(['src_id','rel_type','dst_id'], relRows)],
+            ['entities', `Entities (${{ents.length}})`, makeTable(['node_id','parent_id','zone','bbox','description'], ents.map(fmtNode))],
+            ['parts', `Parts (${{parts.length}})`, makeTable(['node_id','parent_id','zone','bbox','description'], parts.map(fmtNode))],
+            ['containers', `Containers & Borders (${{scs.length + brds.length}})`, makeTable(['node_id','node_type','parent_id','zone','bbox','description'], [...scs, ...brds].map(fmtNodeWithType))],
+            ['nodes', `All Nodes (${{d.n.length}})`, makeTable(['node_id','node_type','parent_id','zone','bbox','description'], d.n.map(fmtNodeWithType))],
+            ['relations', `Relations (${{d.r.length}})`, makeTable(['src_id','rel_type','dst_id'], d.r)],
           ];
 
           const tabBtns = tabs.map(([tid, lbl]) => {{
@@ -798,8 +995,10 @@ def show_scene_graph_inspector() -> None:
             return `<div class='{uid}-tpane' data-tab='${{tid}}' style='display:${{act ? 'block' : 'none'}};max-height:300px;overflow:auto;'>${{body}}</div>`;
           }}).join('');
 
-          const bnote = String(v.border_text || '').trim();
-          const bhtml = bnote ? `<div style='margin-top:6px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;color:#334155;'><b>Border notes:</b> ${{esc(bnote.slice(0, 260))}}${{bnote.length > 260 ? '…' : ''}}</div>` : '';
+          const carrierDesc = carriers.length ? String(carriers[0][8] || '') : '';
+          const sceneDesc = scs.length ? String(scs[0][8] || '') : '';
+          const chtml = carrierDesc ? `<div style='margin-top:6px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;color:#334155;'><b>Carrier node:</b> ${{esc(carrierDesc.slice(0, 220))}}${{carrierDesc.length > 220 ? '…' : ''}}</div>` : '';
+          const shtml = sceneDesc ? `<div style='margin-top:6px;padding:6px 8px;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;font-size:12px;color:#334155;'><b>Scene container:</b> ${{esc(sceneDesc.slice(0, 260))}}${{sceneDesc.length > 260 ? '…' : ''}}</div>` : '';
 
           document.getElementById('{uid}-out').innerHTML =
             `<div style='display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;margin-top:8px;'>`
@@ -807,12 +1006,10 @@ def show_scene_graph_inspector() -> None:
             + `<img src='${{uri}}' style='height:340px;width:auto;display:block;'/>${{svg}}</div>`
             + `<div style='flex:1;min-width:260px;font-size:13px;line-height:1.65;color:#0f172a;'>`
             + `<h4 style='margin:0 0 6px 0;'>${{esc(shortName(st))}}</h4>`
-            + `<b>Technique:</b> ${{esc(v.technique)}} &nbsp;|&nbsp; <b>Shape:</b> ${{esc(v.carrier_shape)}} &nbsp;|&nbsp; <b>Figures:</b> ${{esc(v.num_figures)}}<br>`
-            + `<b>Layout:</b> <code>${{esc(v.layout_type)}}</code> (levels=${{esc(v.ground_level_count)}}, clusters=${{esc(v.num_y_clusters)}}, divider=${{esc(v.has_horizontal_divider_band)}}, conf=${{esc(v.layout_conf)}})<br>`
-            + `<b>Borders:</b> meander=<code>${{esc(v.has_meander_border)}}</code> &nbsp;|&nbsp; <b>Multi-level:</b> <code>${{esc(v.is_multi_level)}}</code><br>`
-            + `<b>Layer-1 Flags:</b> frontal_face=<code>${{esc(v.has_strict_frontal_face)}}</code>, held_wreath=<code>${{esc(v.has_held_wreath)}}</code>, painted_vessel=<code>${{esc(v.has_painted_vessel_in_scene)}}</code><br>`
-            + `<b>Extracted Graph:</b> ${{d.f.length}} figures · ${{d.fc.length}} faces · ${{d.o.length}} objects · ${{d.n.length}} nodes · ${{d.r.length}} relations`
-            + `${{bhtml}}</div></div>`
+            + `<b>Schema:</b> Pure KG v2 (3 lossless tables: <code>vases</code>, <code>nodes</code>, <code>relations</code> — zero regex columns)<br>`
+            + `<b>Node Levels:</b> <code>entity</code>=${{ents.length}} · <code>part</code>=${{parts.length}} · <code>scene_container</code>=${{scs.length}} · <code>border/carrier</code>=${{brds.length}}<br>`
+            + `<b>Graph Edges:</b> ${{semRels.length}} semantic relations · ${{spatialRels.length}} deterministic spatial edges (<code>immediately_left_of</code>, <code>above</code>)`
+            + `${{chtml}}${{shtml}}</div></div>`
             + `<div style='margin-top:12px;'><div style='display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;'>${{tabBtns}}</div>${{tabPanes}}</div>`;
         }};
 
@@ -833,11 +1030,11 @@ def show_scene_graph_inspector() -> None:
 
 
 def show_sql_sandbox() -> None:
-    """Ch. 5: Pure HTML + Colab callback Live SQLite Sandbox over all 250 vases."""
+    """Section 3.4: Pure HTML + Colab callback Live llm2queryKG_v2 SQLite Sandbox over all 250 vases."""
     uid = "sql_" + uuid.uuid4().hex[:8]
     cb_name = f"vlab_{uid}_exec"
     presets = {
-        q: f"SELECT v.stem, ({SQL_PLANS['sql_v2_soft'][q]['rank_sql']}) AS score\nFROM vases v\nORDER BY score DESC"
+        q: build_pure_kg_v2_sql(SQL_PLANS["llm2queryKG_v2"][q])
         for q in ["q1", "q2", "q4", "q9", "q10"]
     }
 
@@ -851,15 +1048,15 @@ def show_sql_sandbox() -> None:
         if len(rows) == 250:
             m = eval_ranking_exact(rk, GOLD[q])
             sub += f" | AP={m['AP']:.3f} · MRR={m['MRR']:.3f} · Top5={m['Top 5']:.1%} · 1st Hit=#{m['1st Hit']:.1f}"
-        return render_vase_grid_html(items, gold_set=GOLD[q], cols=5, title=f"Live SQL Sandbox — Top 10 ({q.upper()})", subtitle=sub)
+        return render_vase_grid_html(items, gold_set=GOLD[q], cols=5, title=f"Live llm2queryKG_v2 Sandbox — Top 10 ({q.upper()})", subtitle=sub)
 
     has_cb = _register_cb(cb_name, lambda q, s: HTML(_exec_sql(q, s)))
-    q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q4' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q4", "q9", "q10"])
-    init_html = _exec_sql("q4", presets["q4"])
+    q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q4", "q9", "q10"])
+    init_html = _exec_sql("q2", presets["q2"])
 
     cta = _widget_cta_header(
-        "Play With the Structured Index! — Run or Edit Live Database Queries",
-        "Switch between the 5 presets or edit the SQL rules yourself and click Run to watch all 250 vases re-rank in milliseconds.",
+        "Play With llm2queryKG_v2! — Run or Edit Live Pure KG v2 SQLite CTEs",
+        "Switch between the 5 zero-leakage PureGraphPlan presets or edit the CTE, TEXT_Z thresholds, or spatial edges directly and click Run to re-rank all 250 vases in milliseconds.",
     )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
@@ -870,7 +1067,7 @@ def show_sql_sandbox() -> None:
         </label>
         <button onclick="{uid}_run()" style='padding:7px 16px;background:#16a34a;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;'>Run SQL on All 250 Vases</button>
       </div>
-      <textarea id='{uid}-sql' style='width:100%;height:110px;font-family:monospace;font-size:12px;padding:8px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;'>{presets['q4']}</textarea>
+      <textarea id='{uid}-sql' style='width:100%;height:150px;font-family:monospace;font-size:12px;padding:8px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;'>{presets['q2']}</textarea>
       <div id='{uid}-out'>{init_html}</div>
     </div>
     <script>
@@ -893,47 +1090,88 @@ def show_sql_sandbox() -> None:
     display(HTML(html))
 
 
-def show_rrf_tuner(rrf_fn) -> None:
-    """Ch. 6: Pure HTML + Colab callback Live 3-Way RRF Branch & k Tuner."""
+def compute_live_rrf(question: str, k: int = 30, use_kg: bool = True, use_dense: bool = True):
+    """2-Way Reciprocal Rank Fusion between live llm2queryKG_v2 and EmbeddingGemma 2."""
+    branches = []
+    if use_kg:
+        kg_rk = LIVE_SQL_RANKINGS.get("llm2queryKG_v2", {}).get(question)
+        if not kg_rk:
+            kg_rk = METHODS["llm2queryKG_v2 (alone, zero regexes)"]["rankings"][question]
+        branches.append(kg_rk)
+    if use_dense:
+        branches.append(METHODS["EmbeddingGemma 2"]["rankings"][question])
+
+    scores = defaultdict(float)
+    for ranking in branches:
+        for rank, (stem, _) in enumerate(ranking, start=1):
+            scores[stem] += 1.0 / (k + rank)
+    return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+
+
+def _rrf_benchmark(question_keys, rank_question):
+    rows = []
+    average_precisions = []
+    for number, question in enumerate(question_keys, start=1):
+        metrics = eval_ranking_exact(rank_question(question), GOLD[question])
+        title = QUERIES[question]["title"].removeprefix(f"Task {number} — ")
+        average_precisions.append(metrics["AP"])
+        rows.append({
+            "Question": f"Q{number} · {title}",
+            "Top 5": f"{metrics['Top 5']:.1%}",
+            "1st Hit": round(metrics["1st Hit"], 1),
+            "AP": round(metrics["AP"], 3),
+        })
+    return pd.DataFrame(rows), float(np.mean(average_precisions))
+
+
+def show_live_rrf(question_keys) -> None:
+    """Show the 2-Way RRF fused ranking's scores and controls for comparing branches."""
+    question_keys = tuple(question_keys)
+    results, live_map = _rrf_benchmark(question_keys, compute_live_rrf)
+    reference = METHODS["llm2queryKG_v2 + EmbeddingGemma 2 (RRF)"]["rankings"]
+    reference_map = np.mean([eval_ranking_exact(reference[q], GOLD[q])["AP"] for q in question_keys])
+    display(HTML(_df_to_styled_html(results)))
+    print(f"Live 2-Way RRF mAP (k=30): {live_map:.3f} | Stored reference mAP: {reference_map:.3f}")
+    show_rrf_tuner(compute_live_rrf, question_keys=question_keys)
+
+
+def show_rrf_tuner(rrf_fn, *, question_keys=("q1", "q2", "q4", "q9", "q10")) -> None:
+    """Let readers compare llm2queryKG_v2, EmbeddingGemma 2, and their 2-Way RRF fusion in Colab."""
     uid = "rrf_" + uuid.uuid4().hex[:8]
     cb_name = f"vlab_{uid}_tune"
 
-    def _render_rrf(k: int, b1: bool, b2: bool, b3: bool) -> str:
-        if not (b1 or b2 or b3):
+    def _render_rrf(k: int, use_kg: bool, use_dense: bool) -> str:
+        if not (use_kg or use_dense):
             return "<div style='color:#dc2626;font-weight:600;padding:8px;'>Enable at least one branch.</div>"
-        rows = []
-        for q in ["q1", "q2", "q4", "q9", "q10"]:
-            rk = rrf_fn(q, int(k), bool(b1), bool(b2), bool(b3))
-            m = eval_ranking_exact(rk, GOLD[q])
-            rows.append({"Challenge": q.upper(), "P": len(GOLD[q]), **{mk: round(mv, 3) for mk, mv in m.items()}})
-        df_r = pd.DataFrame(rows)
-        macro = df_r[["Top 1", "Top 5", "Top 10", "Top 20", "MRR", "AP"]].mean()
+        results, mean_ap = _rrf_benchmark(question_keys, lambda q: rrf_fn(q, k, use_kg, use_dense))
         banner = (
             f"<div style='background:#eff6ff;border:1px solid #3b82f6;border-radius:10px;padding:10px 14px;margin:8px 0;color:#0f172a;'>"
-            f"<b>LIVE RRF (k={k}) Macro across All 250 Vases × 5 Challenges:</b> &nbsp; "
-            f"<b>mAP = {macro['AP']:.3f}</b> &nbsp;|&nbsp; MRR = {macro['MRR']:.3f} &nbsp;|&nbsp; "
-            f"Hit@1 = {macro['Top 1']:.1%} &nbsp;|&nbsp; R@5 = {macro['Top 5']:.1%} &nbsp;|&nbsp; R@10 = {macro['Top 10']:.1%}"
+            f"<b>Mean Average Precision across Q1–Q5: {mean_ap:.3f}</b> (k = {k})"
             f"</div>"
         )
-        return banner + _df_to_styled_html(df_r, 10)
+        return banner + _df_to_styled_html(results)
 
-    has_cb = _register_cb(cb_name, lambda k, b1, b2, b3: HTML(_render_rrf(int(k), bool(b1), bool(b2), bool(b3))))
-    init_html = _render_rrf(60, True, True, True)
+    has_cb = _register_cb(cb_name, lambda k, b1, b2: HTML(_render_rrf(int(k), bool(b1), bool(b2))))
+    init_html = _render_rrf(30, True, True)
 
     cta = _widget_cta_header(
-        "Tune the Consensus! — Combine the 3 Search Branches Live",
-        "Toggle individual branches on and off or drag the slider to watch how combining complementary signals lifts accuracy.",
+        "Compare Structured Graph Retrieval vs. Dense Embeddings vs. 2-Way RRF",
+        "Toggle either branch off or sweep k to observe how llm2queryKG_v2 and EmbeddingGemma 2 complement each other.",
     )
+    if not has_cb:
+        cta = _widget_cta_header(
+            "Compare Structured Graph Retrieval vs. Dense Embeddings vs. 2-Way RRF",
+            "Run this cell in a connected Colab runtime to use the checkboxes and slider.",
+        )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
       {cta}
       <div style='display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:8px;'>
-        <label style='font-size:13px;font-weight:600;'>RRF k: <span id='{uid}-kv' style='color:#2563eb;'>60</span>
-          <input id='{uid}-k' type='range' min='5' max='120' step='5' value='60' oninput="document.getElementById('{uid}-kv').textContent=this.value" onchange="{uid}_upd()" style='width:180px;vertical-align:middle;'/>
+        <label style='font-size:13px;font-weight:600;'>Rank weighting (k): <span id='{uid}-kv' style='color:#2563eb;'>30</span>
+          <input id='{uid}-k' type='range' min='5' max='120' step='5' value='30' oninput="document.getElementById('{uid}-kv').textContent=this.value" onchange="{uid}_upd()" style='width:180px;vertical-align:middle;'/>
         </label>
-        <label style='font-size:13px;'><input id='{uid}-b1' type='checkbox' checked onchange="{uid}_upd()"/> Branch 1: Live SQL Soft</label>
-        <label style='font-size:13px;'><input id='{uid}-b2' type='checkbox' checked onchange="{uid}_upd()"/> Branch 2: Live FTS5 SQL</label>
-        <label style='font-size:13px;'><input id='{uid}-b3' type='checkbox' checked onchange="{uid}_upd()"/> Branch 3: Pixel-Crop SQL</label>
+        <label style='font-size:13px;'><input id='{uid}-b1' type='checkbox' checked onchange="{uid}_upd()"/> 1. llm2queryKG_v2 (Pure KG v2)</label>
+        <label style='font-size:13px;'><input id='{uid}-b2' type='checkbox' checked onchange="{uid}_upd()"/> 2. EmbeddingGemma 2 (Dense)</label>
       </div>
       <div id='{uid}-out'>{init_html}</div>
     </div>
@@ -944,7 +1182,6 @@ def show_rrf_tuner(rrf_fn) -> None:
             parseInt(document.getElementById('{uid}-k').value, 10),
             document.getElementById('{uid}-b1').checked,
             document.getElementById('{uid}-b2').checked,
-            document.getElementById('{uid}-b3').checked,
           ], {{}});
           document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
         }}
@@ -959,10 +1196,10 @@ def core_method_names() -> list[str]:
         LIVE_CLIP_NAME,
         "CLIP (ViT-L/14)",
         "SigLIP 2 (SO400M)",
-        "EmbeddingGemma 2",
         "Qwen3-VL-Embed-8B",
-        "v2 3-Way RRF Ensemble (0 VLM)",
-        "v2 RRF -> Top-40 VLM (2-Stage)",
+        "EmbeddingGemma 2",
+        "llm2queryKG_v2 (alone, zero regexes)",
+        "llm2queryKG_v2 + EmbeddingGemma 2 (RRF)",
     ]
     return [n for n in names if n in METHODS]
 
@@ -1064,9 +1301,9 @@ def show_visual_arena() -> None:
         return "".join(parts)
 
     q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in qs)
-    a_opts = "".join(f"<option value='{m}' {'selected' if m == 'CLIP (ViT-L/14)' else ''}>{m}</option>" for m in core)
-    b_opts = "".join(f"<option value='{m}' {'selected' if m == 'v2 3-Way RRF Ensemble (0 VLM)' else ''}>{m}</option>" for m in core)
-    init_html = _render_static_init("q2", "CLIP (ViT-L/14)", "v2 3-Way RRF Ensemble (0 VLM)")
+    a_opts = "".join(f"<option value='{m}' {'selected' if m == 'EmbeddingGemma 2' else ''}>{m}</option>" for m in core)
+    b_opts = "".join(f"<option value='{m}' {'selected' if m == 'llm2queryKG_v2 + EmbeddingGemma 2 (RRF)' else ''}>{m}</option>" for m in core)
+    init_html = _render_static_init("q2", "EmbeddingGemma 2", "llm2queryKG_v2 + EmbeddingGemma 2 (RRF)")
 
     payload_json = json.dumps({"data": arena_data, "gold": gold_map, "thumbs": thumbs}, separators=(",", ":"))
     cta = _widget_cta_header(
