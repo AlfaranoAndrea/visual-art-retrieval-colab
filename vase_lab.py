@@ -252,17 +252,29 @@ def eval_ranking_exact(ranked_pairs, gold_set) -> dict[str, float]:
 # ==============================================================================
 # 100% PURE HTML + JS INTERACTIVE WIDGETS (ZERO ipywidgets!)
 # ==============================================================================
+def _widget_cta_header(title: str, subtitle: str, right_html: str = "") -> str:
+    return (
+        "<div style='background:#12141a;color:#f8fafc;border-radius:10px;padding:10px 14px;margin-bottom:12px;"
+        "display:flex;justify-content:space-between;align-items:center;gap:12px;font-family:system-ui,sans-serif;'>"
+        "<div>"
+        f"<div style='font-size:15px;font-weight:700;color:#f4cb7a;'>{title}</div>"
+        f"<div style='font-size:12.5px;color:#cbd5e1;margin-top:2px;'>{subtitle}</div>"
+        "</div>"
+        f"{right_html}"
+        "</div>"
+    )
+
+
 VIEWER_URL = "https://alfaranoandrea.github.io/vsg-qwen38-xhigh-preview/"
 
 
 def show_interactive_viewer(height: int = 760) -> None:
     """Section 0: Embed the live interactive HTML Scene Graph viewer right inside Colab."""
-    display(HTML(
-        f"<div style='font-family:system-ui,sans-serif;display:flex;justify-content:space-between;align-items:center;margin:4px 0 6px 0;font-size:13px;color:#334155;'>"
-        f"<span><b>Interactive VisualSceneGraph Explorer</b> — Click any vase on the left rail and hover over nodes to inspect grounded boxes.</span>"
-        f"<a href='{VIEWER_URL}' target='_blank' style='color:#2563eb;font-weight:600;text-decoration:none;'>Open fullscreen ↗</a>"
-        f"</div>"
-    ))
+    display(HTML(_widget_cta_header(
+        "Play With Me! — Interactive Scene-Graph Preview",
+        "Click any vase on the left rail and hover over regions or graph nodes to explore how an artwork is broken down.",
+        f"<a href='{VIEWER_URL}' target='_blank' style='color:#f4cb7a;font-weight:600;font-size:12px;white-space:nowrap;text-decoration:none;border:1px solid rgba(244,203,122,0.45);padding:5px 10px;border-radius:8px;'>Open fullscreen ↗</a>",
+    )))
     display(IFrame(src=VIEWER_URL, width="100%", height=height))
 
 
@@ -336,8 +348,13 @@ def show_challenge_explorer() -> None:
         )
         panes.append(f"<div id='{uid}-{q}' class='{uid}-pane' style='display:{'block' if active else 'none'};'>{body}</div>")
 
+    cta = _widget_cta_header(
+        "Spot the Difference! — True Matches vs. Tricky Near-Misses",
+        "Click through the 5 tasks below to see how small visual details separate true matches (✅) from near-misses (❌).",
+    )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      {cta}
       <div style='display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px;'>{''.join(btns)}</div>
       {''.join(panes)}
     </div>
@@ -448,8 +465,13 @@ def show_live_clip_search(search_fn) -> None:
         subtitle=f'Query: "{default_q}"',
     )
 
+    cta = _widget_cta_header(
+        "Try Your Own Search! — Live CLIP Across All 250 Vases",
+        "Type any English phrase (e.g. \"winged figure\", \"horse and chariot\", \"frontal face\") and press Search to test CLIP live.",
+    )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      {cta}
       <div style='display:flex;gap:8px;margin-bottom:10px;'>
         <input id='{uid}-q' type='text' value='{default_q}' style='flex:1;padding:8px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;'/>
         <button onclick="{uid}_go()" style='padding:8px 16px;background:#2563eb;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;'>Search All 250 Vases</button>
@@ -498,8 +520,13 @@ def show_embedding_gallery() -> None:
     q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in qs)
     init_html = _render_html("Qwen3-VL-Embed-8B", "q2", 10)
 
+    cta = _widget_cta_header(
+        "Compare AI Models! — See How Different Embedding Models Rank the Same Question",
+        "Switch between CLIP, SigLIP 2, EmbeddingGemma 2, and Qwen3-VL-8B — play with the task and Top-K menus to see where each model succeeds or misses.",
+    )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      {cta}
       <div style='display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:10px;'>
         <label style='font-size:13px;font-weight:600;'>Model: <select id='{uid}-m' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{m_opts}</select></label>
         <label style='font-size:13px;font-weight:600;'>Challenge: <select id='{uid}-q' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select></label>
@@ -591,8 +618,13 @@ def show_scene_graph_inspector() -> None:
     )
     init_html = _render_sg("images__yuag_1938", True, True, True, False)
 
+    cta = _widget_cta_header(
+        "Inspect Any of the 250 Vases! — Toggle Scene-Graph Layers Live",
+        "Pick any photograph from the menu and toggle Figures, Faces, Objects, or All Nodes to inspect the extracted boxes and structured notes.",
+    )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      {cta}
       <div style='display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px;'>
         <label style='font-size:13px;font-weight:600;'>Vase (all 250):
           <select id='{uid}-v' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;max-width:340px;'>{v_opts}</select>
@@ -647,8 +679,13 @@ def show_sql_sandbox() -> None:
     q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q4' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q4", "q9", "q10"])
     init_html = _exec_sql("q4", presets["q4"])
 
+    cta = _widget_cta_header(
+        "Play With the Structured Index! — Run or Edit Live Database Queries",
+        "Switch between the 5 presets or edit the SQL rules yourself and click Run to watch all 250 vases re-rank in milliseconds.",
+    )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      {cta}
       <div style='display:flex;gap:10px;align-items:center;margin-bottom:8px;'>
         <label style='font-size:13px;font-weight:600;'>Preset:
           <select id='{uid}-p' onchange="{uid}_load()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select>
@@ -705,8 +742,13 @@ def show_rrf_tuner(rrf_fn) -> None:
     has_cb = _register_cb(cb_name, lambda k, b1, b2, b3: HTML(_render_rrf(int(k), bool(b1), bool(b2), bool(b3))))
     init_html = _render_rrf(60, True, True, True)
 
+    cta = _widget_cta_header(
+        "Tune the Consensus! — Combine the 3 Search Branches Live",
+        "Toggle individual branches on and off or drag the slider to watch how combining complementary signals lifts accuracy.",
+    )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      {cta}
       <div style='display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:8px;'>
         <label style='font-size:13px;font-weight:600;'>RRF k: <span id='{uid}-kv' style='color:#2563eb;'>60</span>
           <input id='{uid}-k' type='range' min='5' max='120' step='5' value='60' oninput="document.getElementById('{uid}-kv').textContent=this.value" onchange="{uid}_upd()" style='width:180px;vertical-align:middle;'/>
@@ -822,8 +864,13 @@ def show_visual_arena() -> None:
     b_opts = "".join(f"<option value='{m}' {'selected' if m == 'v2 3-Way RRF Ensemble (0 VLM)' else ''}>{m}</option>" for m in core)
     init_html = _render_arena("q2", "CLIP (ViT-L/14)", "v2 3-Way RRF Ensemble (0 VLM)", "Top 10")
 
+    cta = _widget_cta_header(
+        "Head-to-Head Visual Arena! — Pit Any Two Search Methods Against Each Other",
+        "Pick a task, choose Method A vs. Method B, and switch between Top 10, Top 20, or All Gold Ranks to compare results side by side.",
+    )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      {cta}
       <div style='display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;'>
         <label style='font-size:13px;font-weight:600;'>Challenge: <select id='{uid}-q' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select></label>
         <label style='font-size:13px;font-weight:600;'>View: <select id='{uid}-v' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>
