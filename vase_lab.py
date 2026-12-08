@@ -1,9 +1,10 @@
 """
-vase_lab.py — Clean utilities, exact tie-equivariant evaluator, and Colab-native widgets
-for the "Visual Art Information Retrieval — Full 250-Vase Hands-On Lab" Colab notebook.
+vase_lab.py — Zero-ipywidgets, 100% Colab-native HTML/JS interactive lab
+for "Visual Art Information Retrieval — Full 250-Vase Hands-On Lab".
 
-All interactive widgets use `widgets.HTML()` (zero `widgets.Output()` nesting),
-ensuring 100% reliable, instant, flicker-free rendering in Google Colab.
+Every widget renders via pure `IPython.display.HTML` + Vanilla JS (and
+`google.colab.output.register_callback` for live Python search/SQL/inspector),
+so it works 100% reliably in Google Colab regardless of browser or widget-manager state.
 """
 from __future__ import annotations
 
@@ -13,14 +14,14 @@ import json
 import math
 import sqlite3
 import time
+import uuid
 import zipfile
 from pathlib import Path
 
-import ipywidgets as widgets
 import numpy as np
 import pandas as pd
 import plotly.express as px
-from IPython.display import display
+from IPython.display import HTML, display
 from PIL import Image, ImageDraw
 
 # Module-level state populated by setup()
@@ -38,6 +39,23 @@ LIVE_CLIP_NAME = "Live CLIP (ViT-B/32, Colab)"
 con: sqlite3.Connection | None = None
 df_vases: pd.DataFrame | None = None
 _B64_CACHE: dict[tuple[str, int], str] = {}
+
+
+def _in_colab() -> bool:
+    try:
+        import google.colab  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _register_cb(name: str, fn) -> bool:
+    try:
+        from google.colab import output as colab_output
+        colab_output.register_callback(name, fn)
+        return True
+    except Exception:
+        return False
 
 
 def setup(repo_dir: str = "repo", data_dir: str = "vase_retrieval_250") -> None:
@@ -75,19 +93,18 @@ def short_name(stem: str) -> str:
     return stem.split("__")[-1]
 
 
-def img_data_uri(stem: str, max_px: int = 240) -> str:
+def img_data_uri(stem: str, max_px: int = 220) -> str:
     key = (stem, max_px)
     if key not in _B64_CACHE:
         im = Image.open(IMG_DIR / f"{stem}.jpg").convert("RGB")
         im.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=80)
+        im.save(buf, format="JPEG", quality=78)
         _B64_CACHE[key] = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
     return _B64_CACHE[key]
 
 
 def render_vase_grid_html(items, gold_set=None, cols: int = 5, title: str = "", subtitle: str = "") -> str:
-    """Return raw HTML string for a crisp vase photo gallery (used inside widgets.HTML)."""
     cards = []
     for it in items:
         st = it["stem"]
@@ -108,8 +125,8 @@ def render_vase_grid_html(items, gold_set=None, cols: int = 5, title: str = "", 
         cards.append(
             f"<div style='border:2px solid {border};background:{bg};border-radius:10px;padding:6px;display:flex;flex-direction:column;'>"
             f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:12px;'>{badge}{sc_txt}</div>"
-            f"<div style='height:145px;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:6px;overflow:hidden;'>"
-            f"<img src='{uri}' style='max-height:145px;max-width:100%;object-fit:contain;'/></div>"
+            f"<div style='height:140px;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:6px;overflow:hidden;'>"
+            f"<img src='{uri}' style='max-height:140px;max-width:100%;object-fit:contain;'/></div>"
             f"<div style='font-size:11px;font-weight:600;margin-top:5px;word-break:break-all;color:#0f172a;'>{short_name(st)}</div>"
             f"{note_txt}</div>"
         )
@@ -119,7 +136,7 @@ def render_vase_grid_html(items, gold_set=None, cols: int = 5, title: str = "", 
     return f"<div style='font-family:system-ui,sans-serif;'>{hdr}{sub}{grid}</div>"
 
 
-def _df_to_styled_html(df: pd.DataFrame, max_rows: int = 8) -> str:
+def _df_to_styled_html(df: pd.DataFrame, max_rows: int = 10) -> str:
     if len(df) == 0:
         return ""
     tbl = df.head(max_rows).to_html(index=False, border=0)
@@ -201,20 +218,15 @@ def eval_ranking_exact(ranked_pairs, gold_set) -> dict[str, float]:
 
 
 # ==============================================================================
-# COLAB-NATIVE INTERACTIVE WIDGETS (100% widgets.HTML — ZERO widgets.Output!)
+# 100% PURE HTML + JS INTERACTIVE WIDGETS (ZERO ipywidgets!)
 # ==============================================================================
 def show_challenge_explorer() -> None:
-    """Ch. 1: Interactive Positive (✅) vs. Hard Negative (❌) Explorer."""
-    w_q = widgets.Dropdown(
-        options=[(QUERIES[q]["title"], q) for q in ["q1", "q2", "q4", "q9", "q10"]],
-        value="q2",
-        description="Challenge:",
-        layout=widgets.Layout(width="380px"),
-    )
-    view = widgets.HTML()
-
-    def _render(_=None):
-        q = w_q.value
+    """Ch. 1: Pure HTML+JS Positive (✅) vs. Hard Negative (❌) Explorer (instant tabs!)."""
+    uid = "ce_" + uuid.uuid4().hex[:8]
+    qs = ["q1", "q2", "q4", "q9", "q10"]
+    btns, panes = [], []
+    for idx, q in enumerate(qs):
+        active = idx == 0
         gold = GOLD[q]
         clip_rk = METHODS["CLIP (ViT-L/14)"]["rankings"][q]
         pos_items = [{"stem": st, "rank": i + 1, "note": "Verified Gold Match"} for i, st in enumerate(sorted(gold)[:5])]
@@ -222,104 +234,173 @@ def show_challenge_explorer() -> None:
             {"stem": st, "rank": i + 1, "note": "CLIP Top Miss (Hard Negative)"}
             for i, st in enumerate([s for s, _ in clip_rk if s not in gold][:5])
         ]
+        btns.append(
+            f"<button class='{uid}-btn' data-q='{q}' onclick=\"{uid}_tab('{q}')\" "
+            f"style='padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;cursor:pointer;font-weight:600;font-size:13px;"
+            f"background:{'#1e293b' if active else '#f1f5f9'};color:{'#ffffff' if active else '#0f172a'};'>"
+            f"{QUERIES[q]['title']}</button>"
+        )
         hdr = (
-            f"<div style='background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;margin:8px 0;font-family:system-ui;font-size:13px;color:#0f172a;'>"
+            f"<div style='background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;margin:10px 0;font-size:13px;color:#0f172a;'>"
             f"<b>Query:</b> {QUERIES[q]['query']}<br><b>Criteria:</b> {QUERIES[q]['criteria']}</div>"
         )
-        view.value = (
+        body = (
             hdr
             + render_vase_grid_html(pos_items, gold_set=gold, cols=5, title=f"Verified Positives (showing {len(pos_items)} of P={len(gold)})")
             + render_vase_grid_html(neg_items, gold_set=gold, cols=5, title="Real Hard Negatives (Top-Ranked CLIP False Positives)")
         )
+        panes.append(f"<div id='{uid}-{q}' class='{uid}-pane' style='display:{'block' if active else 'none'};'>{body}</div>")
 
-    w_q.observe(_render, names="value")
-    _render()
-    display(widgets.VBox([w_q, view]))
+    html = f"""
+    <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      <div style='display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px;'>{''.join(btns)}</div>
+      {''.join(panes)}
+    </div>
+    <script>
+      function {uid}_tab(q) {{
+        document.querySelectorAll('.{uid}-pane').forEach(el => el.style.display = 'none');
+        document.getElementById('{uid}-' + q).style.display = 'block';
+        document.querySelectorAll('.{uid}-btn').forEach(b => {{
+          const on = b.getAttribute('data-q') === q;
+          b.style.background = on ? '#1e293b' : '#f1f5f9';
+          b.style.color = on ? '#ffffff' : '#0f172a';
+        }});
+      }}
+    </script>
+    """
+    display(HTML(html))
 
 
 def show_tie_trap_simulator() -> None:
-    """Ch. 2: Instant Interactive Tie-Breaking Trap Simulator (pure HTML/SVG — zero Output flakiness!)."""
-    w_tie = widgets.IntSlider(value=40, min=5, max=150, step=5, description="Tied Vases:", continuous_update=True)
-    w_pos = widgets.IntSlider(value=3, min=1, max=10, step=1, description="Positives:", continuous_update=True)
-    view = widgets.HTML()
-
-    def _render(_=None):
-        m = w_tie.value
-        c = min(w_pos.value, m)
-        opt_ap = float(np.mean([k / k for k in range(1, c + 1)]))
-        pess_ap = float(np.mean([k / (m - c + k) for k in range(1, c + 1)]))
-        fake = [(f"p_{i}", 1.0) for i in range(c)] + [(f"n_{i}", 1.0) for i in range(m - c)]
-        exact_ap = eval_ranking_exact(fake, {f"p_{i}" for i in range(c)})["AP"]
-        bars = [
-            ("Optimistic Tie-Break (Lucky Alphabetical Order)", opt_ap, "#16a34a", "#dcfce7"),
-            ("Exact Tie-Equivariant Expectation (Fair Truth)", exact_ap, "#2563eb", "#dbeafe"),
-            ("Pessimistic Tie-Break (Unlucky Alphabetical Order)", pess_ap, "#dc2626", "#fee2e2"),
-        ]
-        rows_html = []
-        for lbl, val, col, bg in bars:
-            pct = max(2.0, val * 100.0)
-            rows_html.append(
-                f"<div style='margin:10px 0;'>"
-                f"<div style='display:flex;justify-content:space-between;font-size:13px;font-weight:600;color:#0f172a;margin-bottom:4px;'>"
-                f"<span>{lbl}</span><span style='color:{col};'>AP = {val:.3f}</span></div>"
-                f"<div style='width:100%;height:26px;background:{bg};border-radius:8px;overflow:hidden;'>"
-                f"<div style='width:{pct:.1f}%;height:100%;background:{col};border-radius:8px;transition:width 0.15s;'></div>"
-                f"</div></div>"
-            )
-        gap = opt_ap - pess_ap
-        view.value = (
-            f"<div style='background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:16px 20px;margin-top:8px;font-family:system-ui;max-width:760px;'>"
-            f"<h4 style='margin:0 0 4px 0;color:#0f172a;'>Tie-Trap Distortion: {c} Positives Hidden Inside {m} Identically Scored Vases</h4>"
-            f"<div style='font-size:13px;color:#475569;margin-bottom:12px;'>"
-            f"Naive tie-breaking swings AP by <b>{gap:.3f}</b> purely by luck — exact tie-equivariance removes that noise completely.</div>"
-            f"{''.join(rows_html)}</div>"
-        )
-
-    w_tie.observe(_render, names="value")
-    w_pos.observe(_render, names="value")
-    _render()
-    display(widgets.VBox([widgets.HBox([w_tie, w_pos]), view]))
+    """Ch. 2: Pure HTML+JS 60-FPS Interactive Tie-Breaking Trap Simulator."""
+    uid = "tt_" + uuid.uuid4().hex[:8]
+    html = f"""
+    <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:18px 22px;max-width:780px;color:#0f172a;'>
+      <h4 style='margin:0 0 6px 0;'>Interactive Tie-Breaking Trap Simulator</h4>
+      <div style='font-size:13px;color:#475569;margin-bottom:14px;'>
+        Drag the sliders to see how naive alphabetical tie-breaking distorts Average Precision (AP) compared to exact tie-equivariance.
+      </div>
+      <div style='display:flex;gap:28px;flex-wrap:wrap;margin-bottom:16px;background:#f8fafc;padding:12px 16px;border-radius:10px;border:1px solid #e2e8f0;'>
+        <label style='font-size:13px;font-weight:600;'>
+          Tied Vases (m): <span id='{uid}-mval' style='color:#2563eb;'>40</span><br>
+          <input id='{uid}-m' type='range' min='5' max='150' step='5' value='40' style='width:220px;margin-top:4px;'/>
+        </label>
+        <label style='font-size:13px;font-weight:600;'>
+          Positives Inside Tie (c): <span id='{uid}-cval' style='color:#2563eb;'>3</span><br>
+          <input id='{uid}-c' type='range' min='1' max='10' step='1' value='3' style='width:220px;margin-top:4px;'/>
+        </label>
+      </div>
+      <div id='{uid}-bars'></div>
+    </div>
+    <script>
+      (function() {{
+        const mEl = document.getElementById('{uid}-m');
+        const cEl = document.getElementById('{uid}-c');
+        const mVal = document.getElementById('{uid}-mval');
+        const cVal = document.getElementById('{uid}-cval');
+        const out = document.getElementById('{uid}-bars');
+        function update() {{
+          const m = parseInt(mEl.value, 10);
+          const c = Math.min(parseInt(cEl.value, 10), m);
+          mVal.textContent = m;
+          cVal.textContent = c;
+          const opt = 1.0;
+          let pessSum = 0;
+          for (let k = 1; k <= c; k++) pessSum += k / (m - c + k);
+          const pess = pessSum / c;
+          let exactSum = 0;
+          for (let j = 1; j <= m; j++) {{
+            const other = m > 1 ? ((c - 1) * (j - 1) / (m - 1)) : 0;
+            exactSum += (c / m) * ((1.0 + other) / j);
+          }}
+          const exact = exactSum / c;
+          const rows = [
+            ['Optimistic Tie-Break (Lucky Order)', opt, '#16a34a', '#dcfce7'],
+            ['Exact Tie-Equivariant Expectation (Fair Truth)', exact, '#2563eb', '#dbeafe'],
+            ['Pessimistic Tie-Break (Unlucky Order)', pess, '#dc2626', '#fee2e2'],
+          ];
+          const gap = (opt - pess).toFixed(3);
+          let h = `<div style="font-size:13px;color:#334155;margin-bottom:10px;">Swing between lucky & unlucky tie-breaking: <b>${{gap}} AP</b></div>`;
+          rows.forEach(([lbl, val, col, bg]) => {{
+            const pct = Math.max(2, val * 100).toFixed(1);
+            h += `<div style="margin:10px 0;">
+              <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600;margin-bottom:4px;">
+                <span>${{lbl}}</span><span style="color:${{col}};">AP = ${{val.toFixed(3)}}</span>
+              </div>
+              <div style="width:100%;height:26px;background:${{bg}};border-radius:8px;overflow:hidden;">
+                <div style="width:${{pct}}%;height:100%;background:${{col}};border-radius:8px;"></div>
+              </div>
+            </div>`;
+          }});
+          out.innerHTML = h;
+        }}
+        mEl.addEventListener('input', update);
+        cEl.addEventListener('input', update);
+        update();
+      }})();
+    </script>
+    """
+    display(HTML(html))
 
 
 def show_live_clip_search(search_fn) -> None:
-    """Ch. 3: Live Free-Text CLIP Search Engine across all 250 vases."""
-    w_q = widgets.Text(
-        value="Greek vase painting of a warrior with shield and spear",
-        description="Your Query:",
-        layout=widgets.Layout(width="68%"),
-    )
-    w_btn = widgets.Button(description="Search All 250 Vases", button_style="primary")
-    view = widgets.HTML()
+    """Ch. 3: Pure HTML + Colab callback Live Free-Text CLIP Search Engine."""
+    uid = "clip_" + uuid.uuid4().hex[:8]
+    cb_name = f"vlab_{uid}_search"
 
-    def _run(_=None):
-        qtxt = w_q.value.strip()
-        if not qtxt:
-            return
-        rk, ms = search_fn(qtxt)
+    def _cb(qtxt: str):
+        rk, ms = search_fn(qtxt.strip())
         top12 = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:12])]
-        view.value = render_vase_grid_html(
-            top12, cols=4, title=f"Live CLIP Top-12 out of 250 Vases ({ms:.1f} ms)", subtitle=f'Query: "{qtxt}"'
-        )
+        return HTML(render_vase_grid_html(top12, cols=4, title=f"Live CLIP Top-12 out of 250 Vases ({ms:.1f} ms)", subtitle=f'Query: "{qtxt}"'))
 
-    w_btn.on_click(_run)
-    _run()
-    display(widgets.VBox([widgets.HBox([w_q, w_btn]), view]))
+    has_cb = _register_cb(cb_name, _cb)
+    default_q = "Greek vase painting of a warrior with shield and spear"
+    rk0, ms0 = search_fn(default_q)
+    init_html = render_vase_grid_html(
+        [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk0[:12])],
+        cols=4,
+        title=f"Live CLIP Top-12 out of 250 Vases ({ms0:.1f} ms)",
+        subtitle=f'Query: "{default_q}"',
+    )
+
+    html = f"""
+    <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      <div style='display:flex;gap:8px;margin-bottom:10px;'>
+        <input id='{uid}-q' type='text' value='{default_q}' style='flex:1;padding:8px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;'/>
+        <button onclick="{uid}_go()" style='padding:8px 16px;background:#2563eb;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;'>Search All 250 Vases</button>
+      </div>
+      <div id='{uid}-out'>{init_html}</div>
+    </div>
+    <script>
+      async function {uid}_go() {{
+        const q = document.getElementById('{uid}-q').value;
+        const out = document.getElementById('{uid}-out');
+        out.innerHTML = '<div style="padding:16px;color:#475569;">Searching all 250 vases with CLIP...</div>';
+        if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
+          const res = await google.colab.kernel.invokeFunction('{cb_name}', [q], {{}});
+          out.innerHTML = res.data['text/html'];
+        }} else {{
+          out.innerHTML = '<div style="padding:12px;color:#dc2626;">Run inside Google Colab to invoke live search callbacks.</div>';
+        }}
+      }}
+    </script>
+    """
+    display(HTML(html))
 
 
 def show_embedding_gallery() -> None:
-    """Ch. 3: Compare all dense embedding models' full-250 rankings."""
+    """Ch. 3: Pure HTML+JS Dropdown Gallery comparing all dense embedding models."""
+    uid = "emb_" + uuid.uuid4().hex[:8]
     emb_models = [m for m in [LIVE_CLIP_NAME, "CLIP (ViT-L/14)", "SigLIP 2 (SO400M)", "EmbeddingGemma 2", "Qwen3-VL-Embed-8B"] if m in METHODS]
-    w_m = widgets.Dropdown(options=emb_models, value="Qwen3-VL-Embed-8B", description="Model:")
-    w_q = widgets.Dropdown(options=[(QUERIES[q]["title"], q) for q in ["q1", "q2", "q4", "q9", "q10"]], value="q2", description="Challenge:")
-    w_k = widgets.IntSlider(value=10, min=5, max=25, step=5, description="Show Top-K:")
-    view = widgets.HTML()
+    qs = ["q1", "q2", "q4", "q9", "q10"]
 
-    def _render(_=None):
-        mname, q, K = w_m.value, w_q.value, w_k.value
+    cb_name = f"vlab_{uid}_render"
+
+    def _render_html(mname: str, q: str, K: int) -> str:
         rk = METHODS[mname]["rankings"][q]
         m = eval_ranking_exact(rk, GOLD[q])
-        items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:K])]
-        view.value = render_vase_grid_html(
+        items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[: int(K)])]
+        return render_vase_grid_html(
             items,
             gold_set=GOLD[q],
             cols=5,
@@ -327,24 +408,43 @@ def show_embedding_gallery() -> None:
             subtitle=f"AP={m['AP']:.3f} | MRR={m['MRR']:.3f} | Top5={m['Top 5']:.1%} | 1st Hit=#{m['1st Hit']:.1f} | Half=#{m['Half']:.1f}",
         )
 
-    for w in (w_m, w_q, w_k):
-        w.observe(_render, names="value")
-    _render()
-    display(widgets.VBox([widgets.HBox([w_m, w_q, w_k]), view]))
+    has_cb = _register_cb(cb_name, lambda m, q, k: HTML(_render_html(m, q, int(k))))
+    m_opts = "".join(f"<option value='{m}' {'selected' if m == 'Qwen3-VL-Embed-8B' else ''}>{m}</option>" for m in emb_models)
+    q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in qs)
+    init_html = _render_html("Qwen3-VL-Embed-8B", "q2", 10)
+
+    html = f"""
+    <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      <div style='display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:10px;'>
+        <label style='font-size:13px;font-weight:600;'>Model: <select id='{uid}-m' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{m_opts}</select></label>
+        <label style='font-size:13px;font-weight:600;'>Challenge: <select id='{uid}-q' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select></label>
+        <label style='font-size:13px;font-weight:600;'>Top-K: <select id='{uid}-k' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>
+          <option value='10' selected>Top 10</option><option value='15'>Top 15</option><option value='20'>Top 20</option>
+        </select></label>
+      </div>
+      <div id='{uid}-out'>{init_html}</div>
+    </div>
+    <script>
+      async function {uid}_upd() {{
+        const m = document.getElementById('{uid}-m').value;
+        const q = document.getElementById('{uid}-q').value;
+        const k = parseInt(document.getElementById('{uid}-k').value, 10);
+        if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
+          const res = await google.colab.kernel.invokeFunction('{cb_name}', [m, q, k], {{}});
+          document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
+        }}
+      }}
+    </script>
+    """
+    display(HTML(html))
 
 
 def show_scene_graph_inspector() -> None:
-    """Ch. 4: VisualSceneGraph Bounding-Box & SQLite Inspector across all 250 vases."""
-    vase_opts = [(f"{short_name(s)} ({df_vases.loc[df_vases['stem']==s, 'carrier_shape'].values[0] or '?'})", s) for s in ALL_STEMS]
-    w_v = widgets.Dropdown(options=vase_opts, value="images__yuag_1938", description="Vase (250):", layout=widgets.Layout(width="420px"))
-    w_fig = widgets.Checkbox(value=True, description="Figures (cyan)")
-    w_face = widgets.Checkbox(value=True, description="Faces (yellow)")
-    w_obj = widgets.Checkbox(value=True, description="Objects (lime)")
-    w_node = widgets.Checkbox(value=False, description="All Nodes (pink)")
-    view = widgets.HTML()
+    """Ch. 4: Pure HTML + Colab callback Scene-Graph BBox & SQLite Inspector (ALL 250 Vases!)."""
+    uid = "sg_" + uuid.uuid4().hex[:8]
+    cb_name = f"vlab_{uid}_inspect"
 
-    def _render(_=None):
-        st = w_v.value
+    def _render_sg(st: str, show_fig: bool, show_face: bool, show_obj: bool, show_node: bool) -> str:
         im = Image.open(IMG_DIR / f"{st}.jpg").convert("RGB")
         W, H = im.size
         draw = ImageDraw.Draw(im)
@@ -363,13 +463,13 @@ def show_scene_graph_inspector() -> None:
         df_o = pd.read_sql_query("SELECT * FROM objects WHERE stem = ?", con, params=(st,))
         df_n = pd.read_sql_query("SELECT node_id, zone, x1, y1, x2, y2, description FROM nodes WHERE stem = ?", con, params=(st,))
 
-        if w_node.value:
+        if show_node:
             draw_boxes(df_n, "#f472b6", "node_id")
-        if w_fig.value:
+        if show_fig:
             draw_boxes(df_f, "#22d3ee", "node_id")
-        if w_obj.value:
+        if show_obj:
             draw_boxes(df_o, "#84cc16", "category")
-        if w_face.value:
+        if show_face:
             draw_boxes(df_fc, "#facc15", "gaze_angle")
 
         buf = io.BytesIO()
@@ -385,8 +485,8 @@ def show_scene_graph_inspector() -> None:
         if len(df_o):
             tbls += "<div style='font-weight:700;margin-top:10px;color:#0f172a;'>Sample `objects` rows:</div>" + _df_to_styled_html(df_o[o_cols], 5)
 
-        view.value = (
-            f"<div style='display:flex;gap:18px;align-items:flex-start;font-family:system-ui;margin-top:8px;'>"
+        return (
+            f"<div style='display:flex;gap:18px;align-items:flex-start;margin-top:8px;'>"
             f"<img src='{uri}' style='max-height:360px;border-radius:10px;border:2px solid #334155;'/>"
             f"<div style='font-size:13px;line-height:1.6;color:#0f172a;'>"
             f"<h4 style='margin:0 0 6px 0;'>{short_name(st)}</h4>"
@@ -398,31 +498,57 @@ def show_scene_graph_inspector() -> None:
             f"</div></div>{tbls}"
         )
 
-    for w in (w_v, w_fig, w_face, w_obj, w_node):
-        w.observe(_render, names="value")
-    _render()
-    display(widgets.VBox([w_v, widgets.HBox([w_fig, w_face, w_obj, w_node]), view]))
+    has_cb = _register_cb(cb_name, lambda s, a, b, c, d: HTML(_render_sg(s, bool(a), bool(b), bool(c), bool(d))))
+    shape_map = dict(zip(df_vases["stem"], df_vases["carrier_shape"].fillna("?")))
+    v_opts = "".join(
+        f"<option value='{s}' {'selected' if s == 'images__yuag_1938' else ''}>{short_name(s)} ({shape_map.get(s, '?')})</option>"
+        for s in ALL_STEMS
+    )
+    init_html = _render_sg("images__yuag_1938", True, True, True, False)
+
+    html = f"""
+    <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      <div style='display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px;'>
+        <label style='font-size:13px;font-weight:600;'>Vase (all 250):
+          <select id='{uid}-v' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;max-width:340px;'>{v_opts}</select>
+        </label>
+        <label style='font-size:13px;'><input id='{uid}-f' type='checkbox' checked onchange="{uid}_upd()"/> Figures (cyan)</label>
+        <label style='font-size:13px;'><input id='{uid}-fc' type='checkbox' checked onchange="{uid}_upd()"/> Faces (yellow)</label>
+        <label style='font-size:13px;'><input id='{uid}-o' type='checkbox' checked onchange="{uid}_upd()"/> Objects (lime)</label>
+        <label style='font-size:13px;'><input id='{uid}-n' type='checkbox' onchange="{uid}_upd()"/> All Nodes (pink)</label>
+      </div>
+      <div id='{uid}-out'>{init_html}</div>
+    </div>
+    <script>
+      async function {uid}_upd() {{
+        if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
+          const res = await google.colab.kernel.invokeFunction('{cb_name}', [
+            document.getElementById('{uid}-v').value,
+            document.getElementById('{uid}-f').checked,
+            document.getElementById('{uid}-fc').checked,
+            document.getElementById('{uid}-o').checked,
+            document.getElementById('{uid}-n').checked,
+          ], {{}});
+          document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
+        }}
+      }}
+    </script>
+    """
+    display(HTML(html))
 
 
 def show_sql_sandbox() -> None:
-    """Ch. 5: Interactive Live SQLite Sandbox over all 250 vases."""
-    w_p = widgets.Dropdown(options=[(QUERIES[q]["title"], q) for q in ["q1", "q2", "q4", "q9", "q10"]], value="q4", description="Preset:")
-    w_box = widgets.Textarea(
-        value=f"SELECT v.stem, ({SQL_PLANS['sql_v2_soft']['q4']['rank_sql']}) AS score\nFROM vases v\nORDER BY score DESC",
-        layout=widgets.Layout(width="98%", height="130px"),
-    )
-    w_btn = widgets.Button(description="Run SQL on All 250 Vases", button_style="success")
-    view = widgets.HTML()
+    """Ch. 5: Pure HTML + Colab callback Live SQLite Sandbox over all 250 vases."""
+    uid = "sql_" + uuid.uuid4().hex[:8]
+    cb_name = f"vlab_{uid}_exec"
+    presets = {
+        q: f"SELECT v.stem, ({SQL_PLANS['sql_v2_soft'][q]['rank_sql']}) AS score\nFROM vases v\nORDER BY score DESC"
+        for q in ["q1", "q2", "q4", "q9", "q10"]
+    }
 
-    def _load(_=None):
-        q = w_p.value
-        w_box.value = f"SELECT v.stem, ({SQL_PLANS['sql_v2_soft'][q]['rank_sql']}) AS score\nFROM vases v\nORDER BY score DESC"
-        _exec()
-
-    def _exec(_=None):
-        q = w_p.value
+    def _exec_sql(q: str, sql: str) -> str:
         t0 = time.perf_counter()
-        rows = con.execute(w_box.value.strip()).fetchall()
+        rows = con.execute(sql.strip()).fetchall()
         ms = (time.perf_counter() - t0) * 1000
         rk = [(r[0], float(r[1] if r[1] is not None else 0.0)) for r in rows]
         items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:10])]
@@ -430,46 +556,97 @@ def show_sql_sandbox() -> None:
         if len(rows) == 250:
             m = eval_ranking_exact(rk, GOLD[q])
             sub += f" | AP={m['AP']:.3f} · MRR={m['MRR']:.3f} · Top5={m['Top 5']:.1%} · 1st Hit=#{m['1st Hit']:.1f}"
-        view.value = render_vase_grid_html(items, gold_set=GOLD[q], cols=5, title=f"Live SQL Sandbox — Top 10 ({q.upper()})", subtitle=sub)
+        return render_vase_grid_html(items, gold_set=GOLD[q], cols=5, title=f"Live SQL Sandbox — Top 10 ({q.upper()})", subtitle=sub)
 
-    w_p.observe(_load, names="value")
-    w_btn.on_click(_exec)
-    _exec()
-    display(widgets.VBox([widgets.HBox([w_p, w_btn]), w_box, view]))
+    has_cb = _register_cb(cb_name, lambda q, s: HTML(_exec_sql(q, s)))
+    q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q4' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q4", "q9", "q10"])
+    init_html = _exec_sql("q4", presets["q4"])
+
+    html = f"""
+    <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      <div style='display:flex;gap:10px;align-items:center;margin-bottom:8px;'>
+        <label style='font-size:13px;font-weight:600;'>Preset:
+          <select id='{uid}-p' onchange="{uid}_load()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select>
+        </label>
+        <button onclick="{uid}_run()" style='padding:7px 16px;background:#16a34a;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;'>Run SQL on All 250 Vases</button>
+      </div>
+      <textarea id='{uid}-sql' style='width:100%;height:110px;font-family:monospace;font-size:12px;padding:8px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;'>{presets['q4']}</textarea>
+      <div id='{uid}-out'>{init_html}</div>
+    </div>
+    <script>
+      const {uid}_presets = {json.dumps(presets)};
+      function {uid}_load() {{
+        const q = document.getElementById('{uid}-p').value;
+        document.getElementById('{uid}-sql').value = {uid}_presets[q];
+        {uid}_run();
+      }}
+      async function {uid}_run() {{
+        const q = document.getElementById('{uid}-p').value;
+        const sql = document.getElementById('{uid}-sql').value;
+        if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
+          const res = await google.colab.kernel.invokeFunction('{cb_name}', [q, sql], {{}});
+          document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
+        }}
+      }}
+    </script>
+    """
+    display(HTML(html))
 
 
 def show_rrf_tuner(rrf_fn) -> None:
-    """Ch. 6: Interactive Live 3-Way RRF Branch & k Tuner."""
-    w_k = widgets.IntSlider(value=60, min=5, max=120, step=5, description="RRF k:")
-    w_b1 = widgets.Checkbox(value=True, description="Branch 1: Live SQL Soft")
-    w_b2 = widgets.Checkbox(value=True, description="Branch 2: Live FTS5 SQL")
-    w_b3 = widgets.Checkbox(value=True, description="Branch 3: Pixel-Crop SQL")
-    view = widgets.HTML()
+    """Ch. 6: Pure HTML + Colab callback Live 3-Way RRF Branch & k Tuner."""
+    uid = "rrf_" + uuid.uuid4().hex[:8]
+    cb_name = f"vlab_{uid}_tune"
 
-    def _render(_=None):
-        if not (w_b1.value or w_b2.value or w_b3.value):
-            view.value = "<div style='color:#dc2626;font-weight:600;padding:8px;'>Enable at least one branch.</div>"
-            return
+    def _render_rrf(k: int, b1: bool, b2: bool, b3: bool) -> str:
+        if not (b1 or b2 or b3):
+            return "<div style='color:#dc2626;font-weight:600;padding:8px;'>Enable at least one branch.</div>"
         rows = []
         for q in ["q1", "q2", "q4", "q9", "q10"]:
-            rk = rrf_fn(q, w_k.value, w_b1.value, w_b2.value, w_b3.value)
+            rk = rrf_fn(q, int(k), bool(b1), bool(b2), bool(b3))
             m = eval_ranking_exact(rk, GOLD[q])
-            rows.append({"Challenge": q.upper(), "P": len(GOLD[q]), **{k: round(v, 3) for k, v in m.items()}})
+            rows.append({"Challenge": q.upper(), "P": len(GOLD[q]), **{mk: round(mv, 3) for mk, mv in m.items()}})
         df_r = pd.DataFrame(rows)
         macro = df_r[["Top 1", "Top 5", "Top 10", "Top 20", "MRR", "AP"]].mean()
         banner = (
-            f"<div style='background:#eff6ff;border:1px solid #3b82f6;border-radius:10px;padding:10px 14px;margin:8px 0;font-family:system-ui;color:#0f172a;'>"
-            f"<b>LIVE RRF (k={w_k.value}) Macro across All 250 Vases × 5 Challenges:</b> &nbsp; "
+            f"<div style='background:#eff6ff;border:1px solid #3b82f6;border-radius:10px;padding:10px 14px;margin:8px 0;color:#0f172a;'>"
+            f"<b>LIVE RRF (k={k}) Macro across All 250 Vases × 5 Challenges:</b> &nbsp; "
             f"<b>mAP = {macro['AP']:.3f}</b> &nbsp;|&nbsp; MRR = {macro['MRR']:.3f} &nbsp;|&nbsp; "
             f"Hit@1 = {macro['Top 1']:.1%} &nbsp;|&nbsp; R@5 = {macro['Top 5']:.1%} &nbsp;|&nbsp; R@10 = {macro['Top 10']:.1%}"
             f"</div>"
         )
-        view.value = banner + _df_to_styled_html(df_r, 10)
+        return banner + _df_to_styled_html(df_r, 10)
 
-    for w in (w_k, w_b1, w_b2, w_b3):
-        w.observe(_render, names="value")
-    _render()
-    display(widgets.VBox([w_k, widgets.HBox([w_b1, w_b2, w_b3]), view]))
+    has_cb = _register_cb(cb_name, lambda k, b1, b2, b3: HTML(_render_rrf(int(k), bool(b1), bool(b2), bool(b3))))
+    init_html = _render_rrf(60, True, True, True)
+
+    html = f"""
+    <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      <div style='display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:8px;'>
+        <label style='font-size:13px;font-weight:600;'>RRF k: <span id='{uid}-kv' style='color:#2563eb;'>60</span>
+          <input id='{uid}-k' type='range' min='5' max='120' step='5' value='60' oninput="document.getElementById('{uid}-kv').textContent=this.value" onchange="{uid}_upd()" style='width:180px;vertical-align:middle;'/>
+        </label>
+        <label style='font-size:13px;'><input id='{uid}-b1' type='checkbox' checked onchange="{uid}_upd()"/> Branch 1: Live SQL Soft</label>
+        <label style='font-size:13px;'><input id='{uid}-b2' type='checkbox' checked onchange="{uid}_upd()"/> Branch 2: Live FTS5 SQL</label>
+        <label style='font-size:13px;'><input id='{uid}-b3' type='checkbox' checked onchange="{uid}_upd()"/> Branch 3: Pixel-Crop SQL</label>
+      </div>
+      <div id='{uid}-out'>{init_html}</div>
+    </div>
+    <script>
+      async function {uid}_upd() {{
+        if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
+          const res = await google.colab.kernel.invokeFunction('{cb_name}', [
+            parseInt(document.getElementById('{uid}-k').value, 10),
+            document.getElementById('{uid}-b1').checked,
+            document.getElementById('{uid}-b2').checked,
+            document.getElementById('{uid}-b3').checked,
+          ], {{}});
+          document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
+        }}
+      }}
+    </script>
+    """
+    display(HTML(html))
 
 
 def core_method_names() -> list[str]:
@@ -528,16 +705,12 @@ def show_benchmark_charts() -> None:
 
 
 def show_visual_arena() -> None:
-    """Ch. 7: Side-by-side Full-250 Visual Arena comparing any two methods."""
+    """Ch. 7: Pure HTML + Colab callback Side-by-Side Full-250 Visual Arena."""
+    uid = "ar_" + uuid.uuid4().hex[:8]
+    cb_name = f"vlab_{uid}_arena"
     core = core_method_names()
-    w_q = widgets.Dropdown(options=[(QUERIES[q]["title"], q) for q in ["q1", "q2", "q4", "q9", "q10"]], value="q2", description="Challenge:")
-    w_a = widgets.Dropdown(options=core, value="CLIP (ViT-L/14)", description="Method A:")
-    w_b = widgets.Dropdown(options=core, value="v2 3-Way RRF Ensemble (0 VLM)", description="Method B:")
-    w_v = widgets.Dropdown(options=["Top 10", "Top 20", "All Gold Ranks"], value="Top 10", description="View:")
-    view = widgets.HTML()
 
-    def _render(_=None):
-        q, ma, mb, mode = w_q.value, w_a.value, w_b.value, w_v.value
+    def _render_arena(q: str, ma: str, mb: str, mode: str) -> str:
         gold = GOLD[q]
         parts = []
         for tag, mname in [("Method A", ma), ("Method B", mb)]:
@@ -556,9 +729,38 @@ def show_visual_arena() -> None:
                     subtitle=f"AP={m['AP']:.3f} | MRR={m['MRR']:.3f} | Top5={m['Top 5']:.1%} | 1st Hit=#{m['1st Hit']:.1f} | Half=#{m['Half']:.1f} | ALL=#{m['ALL']:.1f}",
                 )
             )
-        view.value = "".join(parts)
+        return "".join(parts)
 
-    for w in (w_q, w_a, w_b, w_v):
-        w.observe(_render, names="value")
-    _render()
-    display(widgets.VBox([widgets.HBox([w_q, w_v]), widgets.HBox([w_a, w_b]), view]))
+    has_cb = _register_cb(cb_name, lambda q, a, b, v: HTML(_render_arena(q, a, b, v)))
+    q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q4", "q9", "q10"])
+    a_opts = "".join(f"<option value='{m}' {'selected' if m == 'CLIP (ViT-L/14)' else ''}>{m}</option>" for m in core)
+    b_opts = "".join(f"<option value='{m}' {'selected' if m == 'v2 3-Way RRF Ensemble (0 VLM)' else ''}>{m}</option>" for m in core)
+    init_html = _render_arena("q2", "CLIP (ViT-L/14)", "v2 3-Way RRF Ensemble (0 VLM)", "Top 10")
+
+    html = f"""
+    <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
+      <div style='display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;'>
+        <label style='font-size:13px;font-weight:600;'>Challenge: <select id='{uid}-q' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select></label>
+        <label style='font-size:13px;font-weight:600;'>View: <select id='{uid}-v' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>
+          <option value='Top 10' selected>Top 10</option><option value='Top 20'>Top 20</option><option value='All Gold Ranks'>All Gold Ranks</option>
+        </select></label>
+        <label style='font-size:13px;font-weight:600;'>Method A: <select id='{uid}-a' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{a_opts}</select></label>
+        <label style='font-size:13px;font-weight:600;'>Method B: <select id='{uid}-b' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{b_opts}</select></label>
+      </div>
+      <div id='{uid}-out'>{init_html}</div>
+    </div>
+    <script>
+      async function {uid}_upd() {{
+        if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
+          const res = await google.colab.kernel.invokeFunction('{cb_name}', [
+            document.getElementById('{uid}-q').value,
+            document.getElementById('{uid}-a').value,
+            document.getElementById('{uid}-b').value,
+            document.getElementById('{uid}-v').value,
+          ], {{}});
+          document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
+        }}
+      }}
+    </script>
+    """
+    display(HTML(html))
