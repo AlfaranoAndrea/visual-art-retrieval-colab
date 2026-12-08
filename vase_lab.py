@@ -1052,11 +1052,12 @@ def show_sql_sandbox() -> None:
 
     has_cb = _register_cb(cb_name, lambda q, s: HTML(_exec_sql(q, s)))
     q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q4", "q9", "q10"])
-    init_html = _exec_sql("q2", presets["q2"])
+    precomputed_html = {q: _exec_sql(q, presets[q]) for q in ["q1", "q2", "q4", "q9", "q10"]}
+    init_html = precomputed_html["q2"]
 
     cta = _widget_cta_header(
         "Play With llm2queryKG_v2! — Run or Edit Live Pure KG v2 SQLite CTEs",
-        "Switch between the 5 zero-leakage PureGraphPlan presets or edit the CTE, TEXT_Z thresholds, or spatial edges directly and click Run to re-rank all 250 vases in milliseconds.",
+        "Switch between the 5 zero-leakage PureGraphPlan presets to view precomputed Top-10 results immediately, or edit the SQL and click Run in a connected Colab runtime.",
     )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
@@ -1072,10 +1073,11 @@ def show_sql_sandbox() -> None:
     </div>
     <script>
       const {uid}_presets = {json.dumps(presets)};
+      const {uid}_precomputed = {json.dumps(precomputed_html)};
       function {uid}_load() {{
         const q = document.getElementById('{uid}-p').value;
         document.getElementById('{uid}-sql').value = {uid}_presets[q];
-        {uid}_run();
+        document.getElementById('{uid}-out').innerHTML = {uid}_precomputed[q] || '';
       }}
       async function {uid}_run() {{
         const q = document.getElementById('{uid}-p').value;
@@ -1083,6 +1085,13 @@ def show_sql_sandbox() -> None:
         if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
           const res = await google.colab.kernel.invokeFunction('{cb_name}', [q, sql], {{}});
           document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
+        }} else if (sql.trim() === ({uid}_presets[q] || '').trim()) {{
+          document.getElementById('{uid}-out').innerHTML = {uid}_precomputed[q] || '';
+        }} else {{
+          document.getElementById('{uid}-out').innerHTML =
+            "<div style='padding:10px;border-radius:8px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:13px;'>"
+            + "Custom SQL edits execute live in a connected Google Colab runtime. Switch presets above to browse precomputed Q1–Q5 results offline."
+            + "</div>";
         }}
       }}
     </script>
