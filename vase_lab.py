@@ -494,12 +494,39 @@ def show_live_clip_search(search_fn) -> None:
 
 
 def show_embedding_gallery() -> None:
-    """Ch. 3: Pure HTML+JS Dropdown Gallery comparing all dense embedding models."""
+    """Ch. 3: 100% client-side HTML+JS Dropdown Gallery comparing all dense embedding models."""
     uid = "emb_" + uuid.uuid4().hex[:8]
     emb_models = [m for m in [LIVE_CLIP_NAME, "CLIP (ViT-L/14)", "SigLIP 2 (SO400M)", "EmbeddingGemma 2", "Qwen3-VL-Embed-8B"] if m in METHODS]
     qs = ["q1", "q2", "q4", "q9", "q10"]
 
-    cb_name = f"vlab_{uid}_render"
+    stems: set[str] = set()
+    gal_data: dict[str, dict[str, dict]] = {}
+    gold_map: dict[str, list[str]] = {q: sorted(GOLD[q]) for q in qs}
+    q_titles: dict[str, str] = {q: QUERIES[q]["title"] for q in qs}
+
+    for mname in emb_models:
+        gal_data[mname] = {}
+        for q in qs:
+            rk = METHODS[mname]["rankings"][q]
+            ev = eval_ranking_exact(rk, GOLD[q])
+            top20 = [[st, round(float(sc), 4)] for st, sc in rk[:20]]
+            for st, _ in top20:
+                stems.add(st)
+            gal_data[mname][q] = {
+                "top20": top20,
+                "sub": f"AP={ev['AP']:.3f} | MRR={ev['MRR']:.3f} | Top5={ev['Top 5']:.1%} | 1st Hit=#{ev['1st Hit']:.1f} | Half=#{ev['Half']:.1f}",
+            }
+
+    thumbs: dict[str, str] = {}
+    for st in sorted(stems):
+        key = (st, 140)
+        if key not in _B64_CACHE:
+            im = Image.open(IMG_DIR / f"{st}.jpg").convert("RGB")
+            im.thumbnail((140, 140), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=72)
+            _B64_CACHE[key] = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+        thumbs[st] = _B64_CACHE[key]
 
     def _render_html(mname: str, q: str, K: int) -> str:
         rk = METHODS[mname]["rankings"][q]
@@ -513,37 +540,68 @@ def show_embedding_gallery() -> None:
             subtitle=f"AP={m['AP']:.3f} | MRR={m['MRR']:.3f} | Top5={m['Top 5']:.1%} | 1st Hit=#{m['1st Hit']:.1f} | Half=#{m['Half']:.1f}",
         )
 
-    has_cb = _register_cb(cb_name, lambda m, q, k: HTML(_render_html(m, q, int(k))))
     m_opts = "".join(f"<option value='{m}' {'selected' if m == 'Qwen3-VL-Embed-8B' else ''}>{m}</option>" for m in emb_models)
     q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in qs)
     init_html = _render_html("Qwen3-VL-Embed-8B", "q2", 10)
+    payload_json = json.dumps({"data": gal_data, "gold": gold_map, "q_titles": q_titles, "thumbs": thumbs}, separators=(",", ":"))
 
-    cta = _widget_cta_header(
-        "Compare AI Models! — See How Different Embedding Models Rank the Same Question",
-        "Switch between CLIP, SigLIP 2, EmbeddingGemma 2, and Qwen3-VL-8B — play with the task and Top-K menus to see where each model succeeds or misses.",
+    cta = (
+        "<div style='background:#12141a;color:#f8fafc;border-radius:10px;padding:10px 14px;margin-bottom:12px;"
+        "display:flex;justify-content:space-between;align-items:center;gap:12px;font-family:system-ui,sans-serif;'>"
+        "<div>"
+        "<div style='font-size:15px;font-weight:700;color:#f4cb7a;'>Compare AI Models! — See How Different Embedding Models Rank the Same Question</div>"
+        "<div style='font-size:12.5px;color:#cbd5e1;margin-top:2px;'>Switch between CLIP, SigLIP 2, EmbeddingGemma 2, and Qwen3-VL-8B — play with the task and Top-K menus to see where each model succeeds or misses.</div>"
+        "</div></div>"
     )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
       {cta}
       <div style='display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:10px;'>
-        <label style='font-size:13px;font-weight:600;'>Model: <select id='{uid}-m' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{m_opts}</select></label>
-        <label style='font-size:13px;font-weight:600;'>Challenge: <select id='{uid}-q' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select></label>
-        <label style='font-size:13px;font-weight:600;'>Top-K: <select id='{uid}-k' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>
+        <label style='font-size:13px;font-weight:600;color:#0f172a;'>Model: <select id='{uid}-m' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{m_opts}</select></label>
+        <label style='font-size:13px;font-weight:600;color:#0f172a;'>Question: <select id='{uid}-q' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select></label>
+        <label style='font-size:13px;font-weight:600;color:#0f172a;'>Top-K: <select id='{uid}-k' onchange="{uid}_upd()" style='padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;'>
           <option value='10' selected>Top 10</option><option value='15'>Top 15</option><option value='20'>Top 20</option>
         </select></label>
       </div>
       <div id='{uid}-out'>{init_html}</div>
     </div>
     <script>
-      async function {uid}_upd() {{
-        const m = document.getElementById('{uid}-m').value;
-        const q = document.getElementById('{uid}-q').value;
-        const k = parseInt(document.getElementById('{uid}-k').value, 10);
-        if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
-          const res = await google.colab.kernel.invokeFunction('{cb_name}', [m, q, k], {{}});
-          document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
+      (function() {{
+        const PAYLOAD = {payload_json};
+        function shortName(st) {{
+          const parts = st.split('__');
+          return parts[parts.length - 1];
         }}
-      }}
+        window.{uid}_upd = function() {{
+          const m = document.getElementById('{uid}-m').value;
+          const q = document.getElementById('{uid}-q').value;
+          const k = parseInt(document.getElementById('{uid}-k').value, 10);
+          const entry = (PAYLOAD.data[m] || {{}})[q];
+          if (!entry) return;
+          const goldSet = new Set(PAYLOAD.gold[q] || []);
+          const items = entry.top20.slice(0, k);
+          const cards = items.map(([stem, score], i) => {{
+            const isHit = goldSet.has(stem);
+            const border = isHit ? '#16a34a' : '#dc2626';
+            const bg = isHit ? '#f0fdf4' : '#fef2f2';
+            const icon = isHit ? ' ✅' : ' ❌';
+            const uri = PAYLOAD.thumbs[stem] || '';
+            return `<div style='border:2px solid ${{border}};background:${{bg}};border-radius:10px;padding:6px;display:flex;flex-direction:column;'>`
+              + `<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:12px;'>`
+              + `<span style='font-weight:700;color:${{border}};'>#${{i + 1}}${{icon}}</span>`
+              + `<span style='color:#475569;font-size:11px;'>score: ${{Number(score).toFixed(3)}}</span></div>`
+              + `<div style='height:140px;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:6px;overflow:hidden;'>`
+              + `<img src='${{uri}}' style='max-height:140px;max-width:100%;object-fit:contain;'/></div>`
+              + `<div style='font-size:11px;font-weight:600;margin-top:5px;word-break:break-all;color:#0f172a;'>${{shortName(stem)}}</div></div>`;
+          }}).join('');
+          const title = `${{m}} — ${{PAYLOAD.q_titles[q] || q}} (Top ${{k}} of 250)`;
+          document.getElementById('{uid}-out').innerHTML =
+            `<div style='font-family:system-ui,sans-serif;'>`
+            + `<h4 style='margin:10px 0 4px 0;color:#0f172a;'>${{title}}</h4>`
+            + `<div style='color:#475569;font-size:13px;margin-bottom:8px;'>${{entry.sub}}</div>`
+            + `<div style='display:grid;grid-template-columns:repeat(5, minmax(0, 1fr));gap:10px;'>${{cards}}</div></div>`;
+        }};
+      }})();
     </script>
     """
     display(HTML(html))
