@@ -832,67 +832,134 @@ def show_benchmark_charts() -> None:
 
 
 def show_visual_arena() -> None:
-    """Ch. 7: Pure HTML + Colab callback Side-by-Side Full-250 Visual Arena."""
+    """Ch. 7: 100% client-side HTML+JS Side-by-Side Full-250 Visual Arena (works in Colab, pre-run Colab & local JupyterLab)."""
     uid = "ar_" + uuid.uuid4().hex[:8]
-    cb_name = f"vlab_{uid}_arena"
     core = core_method_names()
+    qs = ["q1", "q2", "q4", "q9", "q10"]
 
-    def _render_arena(q: str, ma: str, mb: str, mode: str) -> str:
+    stems: set[str] = set()
+    arena_data: dict[str, dict[str, dict]] = {}
+    gold_map: dict[str, list[str]] = {q: sorted(GOLD[q]) for q in qs}
+    for mname in core:
+        arena_data[mname] = {}
+        for q in qs:
+            rk = METHODS[mname]["rankings"][q]
+            gold = GOLD[q]
+            ev = eval_ranking_exact(rk, gold)
+            top20 = [[st, round(float(sc), 4)] for st, sc in rk[:20]]
+            g_ranks = [[i + 1, st, round(float(sc), 4)] for i, (st, sc) in enumerate(rk) if st in gold]
+            for st, _ in top20:
+                stems.add(st)
+            for _, st, _ in g_ranks:
+                stems.add(st)
+            arena_data[mname][q] = {
+                "top20": top20,
+                "gold": g_ranks,
+                "sub": f"AP={ev['AP']:.3f} | MRR={ev['MRR']:.3f} | Top5={ev['Top 5']:.1%} | 1st Hit=#{ev['1st Hit']:.1f} | Half=#{ev['Half']:.1f} | ALL=#{ev['ALL']:.1f}",
+            }
+
+    thumbs: dict[str, str] = {}
+    for st in sorted(stems):
+        key = (st, 140)
+        if key not in _B64_CACHE:
+            im = Image.open(IMG_DIR / f"{st}.jpg").convert("RGB")
+            im.thumbnail((140, 140), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=72)
+            _B64_CACHE[key] = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+        thumbs[st] = _B64_CACHE[key]
+
+    def _render_static_init(q: str, ma: str, mb: str) -> str:
         gold = GOLD[q]
         parts = []
         for tag, mname in [("Method A", ma), ("Method B", mb)]:
             rk = METHODS[mname]["rankings"][q]
             m = eval_ranking_exact(rk, gold)
-            if mode == "All Gold Ranks":
-                items = [{"stem": st, "rank": i + 1, "score": sc, "note": "Gold Positive"} for i, (st, sc) in enumerate(rk) if st in gold]
-                ttl = f"{tag}: {mname} — Exact Ranks of ALL {len(gold)} Gold Positives"
-            else:
-                K = 10 if mode == "Top 10" else 20
-                items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:K])]
-                ttl = f"{tag}: {mname} — {mode} of 250"
+            items = [{"stem": st, "rank": i + 1, "score": sc} for i, (st, sc) in enumerate(rk[:10])]
             parts.append(
                 render_vase_grid_html(
-                    items, gold_set=gold, cols=5, title=ttl,
+                    items, gold_set=gold, cols=5,
+                    title=f"{tag}: {mname} — Top 10 of 250",
                     subtitle=f"AP={m['AP']:.3f} | MRR={m['MRR']:.3f} | Top5={m['Top 5']:.1%} | 1st Hit=#{m['1st Hit']:.1f} | Half=#{m['Half']:.1f} | ALL=#{m['ALL']:.1f}",
                 )
             )
         return "".join(parts)
 
-    has_cb = _register_cb(cb_name, lambda q, a, b, v: HTML(_render_arena(q, a, b, v)))
-    q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q4", "q9", "q10"])
+    q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in qs)
     a_opts = "".join(f"<option value='{m}' {'selected' if m == 'CLIP (ViT-L/14)' else ''}>{m}</option>" for m in core)
     b_opts = "".join(f"<option value='{m}' {'selected' if m == 'v2 3-Way RRF Ensemble (0 VLM)' else ''}>{m}</option>" for m in core)
-    init_html = _render_arena("q2", "CLIP (ViT-L/14)", "v2 3-Way RRF Ensemble (0 VLM)", "Top 10")
+    init_html = _render_static_init("q2", "CLIP (ViT-L/14)", "v2 3-Way RRF Ensemble (0 VLM)")
 
+    payload_json = json.dumps({"data": arena_data, "gold": gold_map, "thumbs": thumbs}, separators=(",", ":"))
     cta = _widget_cta_header(
         "Head-to-Head Visual Arena! — Pit Any Two Search Methods Against Each Other",
-        "Pick a task, choose Method A vs. Method B, and switch between Top 10, Top 20, or All Gold Ranks to compare results side by side.",
+        "Pick a question, choose Method A vs. Method B, and switch between Top 10, Top 20, or All Gold Ranks to compare results side by side.",
     )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
       {cta}
       <div style='display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;'>
-        <label style='font-size:13px;font-weight:600;'>Challenge: <select id='{uid}-q' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select></label>
-        <label style='font-size:13px;font-weight:600;'>View: <select id='{uid}-v' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>
+        <label style='font-size:13px;font-weight:600;color:#0f172a;'>Question: <select id='{uid}-q' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{q_opts}</select></label>
+        <label style='font-size:13px;font-weight:600;color:#0f172a;'>View: <select id='{uid}-v' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>
           <option value='Top 10' selected>Top 10</option><option value='Top 20'>Top 20</option><option value='All Gold Ranks'>All Gold Ranks</option>
         </select></label>
-        <label style='font-size:13px;font-weight:600;'>Method A: <select id='{uid}-a' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{a_opts}</select></label>
-        <label style='font-size:13px;font-weight:600;'>Method B: <select id='{uid}-b' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{b_opts}</select></label>
+        <label style='font-size:13px;font-weight:600;color:#0f172a;'>Method A: <select id='{uid}-a' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{a_opts}</select></label>
+        <label style='font-size:13px;font-weight:600;color:#0f172a;'>Method B: <select id='{uid}-b' onchange="{uid}_upd()" style='padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;'>{b_opts}</select></label>
       </div>
       <div id='{uid}-out'>{init_html}</div>
     </div>
     <script>
-      async function {uid}_upd() {{
-        if ({'true' if has_cb else 'false'} && window.google && google.colab && google.colab.kernel) {{
-          const res = await google.colab.kernel.invokeFunction('{cb_name}', [
-            document.getElementById('{uid}-q').value,
-            document.getElementById('{uid}-a').value,
-            document.getElementById('{uid}-b').value,
-            document.getElementById('{uid}-v').value,
-          ], {{}});
-          document.getElementById('{uid}-out').innerHTML = res.data['text/html'];
+      (function() {{
+        const PAYLOAD = {payload_json};
+        function shortName(st) {{
+          const parts = st.split('__');
+          return parts[parts.length - 1];
         }}
-      }}
+        function renderGrid(items, goldSet, title, subtitle) {{
+          const cards = items.map(it => {{
+            const isHit = goldSet.has(it.stem);
+            const border = isHit ? '#16a34a' : '#dc2626';
+            const bg = isHit ? '#f0fdf4' : '#fef2f2';
+            const icon = isHit ? ' ✅' : ' ❌';
+            const uri = PAYLOAD.thumbs[it.stem] || '';
+            const note = it.note ? `<div style='font-size:11px;color:#334155;margin-top:2px;'>${{it.note}}</div>` : '';
+            return `<div style='border:2px solid ${{border}};background:${{bg}};border-radius:10px;padding:6px;display:flex;flex-direction:column;'>`
+              + `<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:12px;'>`
+              + `<span style='font-weight:700;color:${{border}};'>#${{it.rank}}${{icon}}</span>`
+              + `<span style='color:#475569;font-size:11px;'>score: ${{Number(it.score).toFixed(3)}}</span></div>`
+              + `<div style='height:140px;display:flex;align-items:center;justify-content:center;background:#0f172a;border-radius:6px;overflow:hidden;'>`
+              + `<img src='${{uri}}' style='max-height:140px;max-width:100%;object-fit:contain;'/></div>`
+              + `<div style='font-size:11px;font-weight:600;margin-top:5px;word-break:break-all;color:#0f172a;'>${{shortName(it.stem)}}</div>`
+              + `${{note}}</div>`;
+          }}).join('');
+          return `<div style='font-family:system-ui,sans-serif;'>`
+            + `<h4 style='margin:10px 0 4px 0;color:#0f172a;'>${{title}}</h4>`
+            + `<div style='color:#475569;font-size:13px;margin-bottom:8px;'>${{subtitle}}</div>`
+            + `<div style='display:grid;grid-template-columns:repeat(5, minmax(0, 1fr));gap:10px;'>${{cards}}</div></div>`;
+        }}
+        window.{uid}_upd = function() {{
+          const q = document.getElementById('{uid}-q').value;
+          const ma = document.getElementById('{uid}-a').value;
+          const mb = document.getElementById('{uid}-b').value;
+          const mode = document.getElementById('{uid}-v').value;
+          const goldSet = new Set(PAYLOAD.gold[q] || []);
+          const parts = [['Method A', ma], ['Method B', mb]].map(([tag, mname]) => {{
+            const entry = (PAYLOAD.data[mname] || {{}})[q];
+            if (!entry) return '';
+            let items, ttl;
+            if (mode === 'All Gold Ranks') {{
+              items = entry.gold.map(([rank, stem, score]) => ({{rank, stem, score, note: 'Gold Positive'}}));
+              ttl = `${{tag}}: ${{mname}} — Exact Ranks of ALL ${{goldSet.size}} Gold Positives`;
+            }} else {{
+              const K = mode === 'Top 10' ? 10 : 20;
+              items = entry.top20.slice(0, K).map(([stem, score], i) => ({{rank: i + 1, stem, score}}));
+              ttl = `${{tag}}: ${{mname}} — ${{mode}} of 250`;
+            }}
+            return renderGrid(items, goldSet, ttl, entry.sub);
+          }});
+          document.getElementById('{uid}-out').innerHTML = parts.join('');
+        }};
+      }})();
     </script>
     """
     display(HTML(html))
