@@ -288,19 +288,19 @@ def setup(repo_dir: str = "repo", data_dir: str = "vase_retrieval_250") -> None:
             "short_clip": "vase painting of a figure holding a wreath in hand",
             "criteria": "A wreath held in a hand (not only worn on the head or hanging in the background).",
         },
-        "q4": {
+        "q3": {
             "title": "Task 3 — Frontal Face",
             "query": "Find vases depicting a face turned straight toward the viewer.",
             "short_clip": "vase painting with a frontal face looking straight at the viewer",
             "criteria": "Both eyes and nose facing directly forward (not profile or three-quarter view).",
         },
-        "q9": {
+        "q4": {
             "title": "Task 4 — Vessel Painted Inside the Scene",
             "query": "Find vases that show another vessel painted inside the figural scene.",
             "short_clip": "vase painting showing a cup, jug, or vessel painted inside the scene",
             "criteria": "A vessel depicted within the painted scene itself (not the physical vase being photographed).",
         },
-        "q10": {
+        "q5": {
             "title": "Task 5 — Multiple Ground Levels",
             "query": "Find vases where figures stand on multiple staggered ground levels inside one unified scene.",
             "short_clip": "vase painting where figures stand on multiple ground levels in one unified scene",
@@ -510,21 +510,21 @@ CURATED_HARD_NEGATIVES: dict[str, list[tuple[str, str]]] = {
         ("images__getty_79_AE_25_1_v1", "Wreath near head, not held"),
         ("images__getty_76_AE_19_v1", "Wreath overlapping head"),
     ],
-    "q4": [
+    "q3": [
         ("vasevqa__symp_other_greece_016_attica_5dfe34e5", "Three-quarter face (not strictly frontal)"),
         ("vasevqa__symp_etruria_061_vulci_98d9569b", "Three-quarter turn (not frontal)"),
         ("vasevqa__bapd_13687", "Three-quarter face (not frontal)"),
         ("vasevqa__getty_ext_71_AE_250", "Turned face (not strictly frontal)"),
         ("vasevqa__bapd_5736", "Profile head motif (not frontal)"),
     ],
-    "q9": [
+    "q4": [
         ("vasevqa__bapd_13371", "Carrier vessel only — no painted pot"),
         ("vasevqa__bapd_32053", "Rich scene, but no painted vessel"),
         ("vasevqa__getty_ext_86_AE_680", "Complex scene, no vessel inside"),
         ("vasevqa__getty_ext_80_AE_155_1", "Carrier vessel only — no painted pot"),
         ("vasevqa__bapd_7989", "Multiple figures, no painted vessel"),
     ],
-    "q10": [
+    "q5": [
         ("images__getty_77_AE_11_v1", "Stacked horizontal friezes (divider band)"),
         ("vasevqa__bapd_15038", "Separate stacked bands (not unified)"),
         ("vasevqa__bapd_3891", "Stacked friezes with horizontal divider"),
@@ -537,7 +537,7 @@ CURATED_HARD_NEGATIVES: dict[str, list[tuple[str, str]]] = {
 def show_challenge_explorer() -> None:
     """Ch. 1: Pure HTML+JS Positive (✅) vs. Hand-Curated Near-Miss (❌) Explorer (instant tabs!)."""
     uid = "ce_" + uuid.uuid4().hex[:8]
-    qs = ["q1", "q2", "q4", "q9", "q10"]
+    qs = ["q1", "q2", "q3", "q4", "q5"]
     btns, panes = [], []
     card_layout = {"image_height": 250, "min_card_width": 220, "label_size": 14}
     for idx, q in enumerate(qs):
@@ -717,7 +717,7 @@ def show_embedding_gallery() -> None:
     """Ch. 3: 100% client-side HTML+JS Dropdown Gallery comparing all dense embedding models."""
     uid = "emb_" + uuid.uuid4().hex[:8]
     emb_models = [m for m in [LIVE_CLIP_NAME, "CLIP (ViT-L/14)", "SigLIP 2 (SO400M)", "EmbeddingGemma 2", "Qwen3-VL-Embed-8B"] if m in METHODS]
-    qs = ["q1", "q2", "q4", "q9", "q10"]
+    qs = ["q1", "q2", "q3", "q4", "q5"]
 
     stems: set[str] = set()
     gal_data: dict[str, dict[str, dict]] = {}
@@ -1042,7 +1042,7 @@ def show_sql_sandbox() -> None:
     cb_name = f"vlab_{uid}_exec"
     presets = {
         q: build_pure_kg_v2_sql(SQL_PLANS["llm2query"][q])
-        for q in ["q1", "q2", "q4", "q9", "q10"]
+        for q in ["q1", "q2", "q3", "q4", "q5"]
     }
 
     def _exec_sql(q: str, sql: str) -> str:
@@ -1058,8 +1058,8 @@ def show_sql_sandbox() -> None:
         return render_vase_grid_html(items, gold_set=GOLD[q], cols=5, title=f"Live llm2query Sandbox — Top 10 ({q.upper()})", subtitle=sub)
 
     has_cb = _register_cb(cb_name, lambda q, s: HTML(_exec_sql(q, s)))
-    q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q4", "q9", "q10"])
-    precomputed_html = {q: _exec_sql(q, presets[q]) for q in ["q1", "q2", "q4", "q9", "q10"]}
+    q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q3", "q4", "q5"])
+    precomputed_html = {q: _exec_sql(q, presets[q]) for q in ["q1", "q2", "q3", "q4", "q5"]}
     init_html = precomputed_html["q2"]
 
     cta = _widget_cta_header(
@@ -1151,7 +1151,7 @@ def show_live_rrf(question_keys) -> None:
     show_rrf_tuner(compute_live_rrf, question_keys=question_keys)
 
 
-def show_rrf_tuner(rrf_fn, *, question_keys=("q1", "q2", "q4", "q9", "q10")) -> None:
+def show_rrf_tuner(rrf_fn, *, question_keys=("q1", "q2", "q3", "q4", "q5")) -> None:
     """Let readers compare llm2query, EmbeddingGemma 2, and their 2-Way RRF fusion in Colab."""
     uid = "rrf_" + uuid.uuid4().hex[:8]
     cb_name = f"vlab_{uid}_tune"
@@ -1226,7 +1226,7 @@ def show_benchmark_charts() -> None:
     per_q_rows, macro_rows = [], []
     for mname in core:
         qm = {}
-        for q in ["q1", "q2", "q4", "q9", "q10"]:
+        for q in ["q1", "q2", "q3", "q4", "q5"]:
             res = eval_ranking_exact(METHODS[mname]["rankings"][q], GOLD[q])
             qm[q] = res
             per_q_rows.append({"Method": mname, "Challenge": q.upper(), "AP": res["AP"], "Top 5": res["Top 5"]})
@@ -1275,7 +1275,7 @@ def show_visual_arena() -> None:
     """Ch. 7: 100% client-side HTML+JS Side-by-Side Full-250 Visual Arena (works in Colab, pre-run Colab & local JupyterLab)."""
     uid = "ar_" + uuid.uuid4().hex[:8]
     core = core_method_names()
-    qs = ["q1", "q2", "q4", "q9", "q10"]
+    qs = ["q1", "q2", "q3", "q4", "q5"]
 
     stems: set[str] = set()
     arena_data: dict[str, dict[str, dict]] = {}
