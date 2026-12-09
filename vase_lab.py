@@ -36,7 +36,7 @@ GOLD: dict[str, set[str]] = {}
 QUERIES: dict[str, dict] = {}
 METHODS: dict[str, dict] = {}
 SQL_PLANS: dict[str, dict] = {}
-LIVE_SQL_RANKINGS: dict[str, dict] = {"llm2queryKG_v2": {}}
+LIVE_SQL_RANKINGS: dict[str, dict] = {"llm2query": {}}
 LIVE_CLIP_NAME = "Live CLIP (ViT-B/32, Colab)"
 con: sqlite3.Connection | None = None
 df_vases: pd.DataFrame | None = None
@@ -307,8 +307,15 @@ def setup(repo_dir: str = "repo", data_dir: str = "vase_retrieval_250") -> None:
             "criteria": "Figures placed at different heights inside one unified scene (not separated by horizontal divider bands).",
         },
     }
-    METHODS = ev["methods"]
-    SQL_PLANS = ev["sql_plans"]
+    legacy_method = "llm2queryKG_v2"
+    METHODS = {
+        name.replace(legacy_method, "llm2query").replace(" (alone, zero regexes)", " (standalone)"): method
+        for name, method in ev["methods"].items()
+    }
+    SQL_PLANS = {
+        name.replace(legacy_method, "llm2query"): plans
+        for name, plans in ev["sql_plans"].items()
+    }
 
     con = sqlite3.connect(DB_PATH)
     _register_pure_kg_udfs(con, PHRASE_Z_PATH)
@@ -1030,11 +1037,11 @@ def show_scene_graph_inspector() -> None:
 
 
 def show_sql_sandbox() -> None:
-    """Section 3.4: Pure HTML + Colab callback Live llm2queryKG_v2 SQLite Sandbox over all 250 vases."""
+    """Section 3.4: Pure HTML + Colab callback Live llm2query SQLite Sandbox over all 250 vases."""
     uid = "sql_" + uuid.uuid4().hex[:8]
     cb_name = f"vlab_{uid}_exec"
     presets = {
-        q: build_pure_kg_v2_sql(SQL_PLANS["llm2queryKG_v2"][q])
+        q: build_pure_kg_v2_sql(SQL_PLANS["llm2query"][q])
         for q in ["q1", "q2", "q4", "q9", "q10"]
     }
 
@@ -1048,7 +1055,7 @@ def show_sql_sandbox() -> None:
         if len(rows) == 250:
             m = eval_ranking_exact(rk, GOLD[q])
             sub += f" | AP={m['AP']:.3f} · MRR={m['MRR']:.3f} · Top5={m['Top 5']:.1%} · 1st Hit=#{m['1st Hit']:.1f}"
-        return render_vase_grid_html(items, gold_set=GOLD[q], cols=5, title=f"Live llm2queryKG_v2 Sandbox — Top 10 ({q.upper()})", subtitle=sub)
+        return render_vase_grid_html(items, gold_set=GOLD[q], cols=5, title=f"Live llm2query Sandbox — Top 10 ({q.upper()})", subtitle=sub)
 
     has_cb = _register_cb(cb_name, lambda q, s: HTML(_exec_sql(q, s)))
     q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in ["q1", "q2", "q4", "q9", "q10"])
@@ -1056,8 +1063,8 @@ def show_sql_sandbox() -> None:
     init_html = precomputed_html["q2"]
 
     cta = _widget_cta_header(
-        "Play With llm2queryKG_v2! — Run or Edit Live Pure KG v2 SQLite CTEs",
-        "Switch between the 5 zero-leakage PureGraphPlan presets to view precomputed Top-10 results immediately, or edit the SQL and click Run in a connected Colab runtime.",
+        "Play With llm2query! — Run or Edit Live Pure KG v2 SQLite CTEs",
+        "Switch between the 5 PureGraphPlan presets to view precomputed Top-10 results immediately, or edit the SQL and click Run in a connected Colab runtime.",
     )
     html = f"""
     <div style='font-family:system-ui,sans-serif;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;'>
@@ -1100,12 +1107,12 @@ def show_sql_sandbox() -> None:
 
 
 def compute_live_rrf(question: str, k: int = 30, use_kg: bool = True, use_dense: bool = True):
-    """2-Way Reciprocal Rank Fusion between live llm2queryKG_v2 and EmbeddingGemma 2."""
+    """2-Way Reciprocal Rank Fusion between live llm2query and EmbeddingGemma 2."""
     branches = []
     if use_kg:
-        kg_rk = LIVE_SQL_RANKINGS.get("llm2queryKG_v2", {}).get(question)
+        kg_rk = LIVE_SQL_RANKINGS.get("llm2query", {}).get(question)
         if not kg_rk:
-            kg_rk = METHODS["llm2queryKG_v2 (alone, zero regexes)"]["rankings"][question]
+            kg_rk = METHODS["llm2query (standalone)"]["rankings"][question]
         branches.append(kg_rk)
     if use_dense:
         branches.append(METHODS["EmbeddingGemma 2"]["rankings"][question])
@@ -1137,7 +1144,7 @@ def show_live_rrf(question_keys) -> None:
     """Show the 2-Way RRF fused ranking's scores and controls for comparing branches."""
     question_keys = tuple(question_keys)
     results, live_map = _rrf_benchmark(question_keys, compute_live_rrf)
-    reference = METHODS["llm2queryKG_v2 + EmbeddingGemma 2 (RRF)"]["rankings"]
+    reference = METHODS["llm2query + EmbeddingGemma 2 (RRF)"]["rankings"]
     reference_map = np.mean([eval_ranking_exact(reference[q], GOLD[q])["AP"] for q in question_keys])
     display(HTML(_df_to_styled_html(results)))
     print(f"Live 2-Way RRF mAP (k=30): {live_map:.3f} | Stored reference mAP: {reference_map:.3f}")
@@ -1145,7 +1152,7 @@ def show_live_rrf(question_keys) -> None:
 
 
 def show_rrf_tuner(rrf_fn, *, question_keys=("q1", "q2", "q4", "q9", "q10")) -> None:
-    """Let readers compare llm2queryKG_v2, EmbeddingGemma 2, and their 2-Way RRF fusion in Colab."""
+    """Let readers compare llm2query, EmbeddingGemma 2, and their 2-Way RRF fusion in Colab."""
     uid = "rrf_" + uuid.uuid4().hex[:8]
     cb_name = f"vlab_{uid}_tune"
 
@@ -1165,7 +1172,7 @@ def show_rrf_tuner(rrf_fn, *, question_keys=("q1", "q2", "q4", "q9", "q10")) -> 
 
     cta = _widget_cta_header(
         "Compare Structured Graph Retrieval vs. Dense Embeddings vs. 2-Way RRF",
-        "Toggle either branch off or sweep k to observe how llm2queryKG_v2 and EmbeddingGemma 2 complement each other.",
+        "Toggle either branch off or sweep k to observe how llm2query and EmbeddingGemma 2 complement each other.",
     )
     if not has_cb:
         cta = _widget_cta_header(
@@ -1179,7 +1186,7 @@ def show_rrf_tuner(rrf_fn, *, question_keys=("q1", "q2", "q4", "q9", "q10")) -> 
         <label style='font-size:13px;font-weight:600;'>Rank weighting (k): <span id='{uid}-kv' style='color:#2563eb;'>30</span>
           <input id='{uid}-k' type='range' min='5' max='120' step='5' value='30' oninput="document.getElementById('{uid}-kv').textContent=this.value" onchange="{uid}_upd()" style='width:180px;vertical-align:middle;'/>
         </label>
-        <label style='font-size:13px;'><input id='{uid}-b1' type='checkbox' checked onchange="{uid}_upd()"/> 1. llm2queryKG_v2 (Pure KG v2)</label>
+        <label style='font-size:13px;'><input id='{uid}-b1' type='checkbox' checked onchange="{uid}_upd()"/> 1. llm2query (Pure KG v2)</label>
         <label style='font-size:13px;'><input id='{uid}-b2' type='checkbox' checked onchange="{uid}_upd()"/> 2. EmbeddingGemma 2 (Dense)</label>
       </div>
       <div id='{uid}-out'>{init_html}</div>
@@ -1207,8 +1214,8 @@ def core_method_names() -> list[str]:
         "SigLIP 2 (SO400M)",
         "Qwen3-VL-Embed-8B",
         "EmbeddingGemma 2",
-        "llm2queryKG_v2 (alone, zero regexes)",
-        "llm2queryKG_v2 + EmbeddingGemma 2 (RRF)",
+        "llm2query (standalone)",
+        "llm2query + EmbeddingGemma 2 (RRF)",
     ]
     return [n for n in names if n in METHODS]
 
@@ -1223,25 +1230,34 @@ def show_benchmark_charts() -> None:
             res = eval_ranking_exact(METHODS[mname]["rankings"][q], GOLD[q])
             qm[q] = res
             per_q_rows.append({"Method": mname, "Challenge": q.upper(), "AP": res["AP"], "Top 5": res["Top 5"]})
+        lat = float(METHODS[mname]["latency_s"])
+        if "llm2query" in mname:
+            fixed_s = 16.9
+            exec_s = max(0.2, round(lat - fixed_s, 1))
+            qtime_str = f"{fixed_s:.1f}s (fixed) + {exec_s:.1f}s"
+        else:
+            qtime_str = f"{lat:.1f}s"
         macro_rows.append({
             "Method": mname,
             "Family": METHODS[mname]["family"],
-            "Latency (s)": METHODS[mname]["latency_s"],
+            "Query Time": qtime_str,
+            "Latency (s)": lat,
             **{k: float(np.mean([qm[q][k] for q in qm])) for k in ["Top 1", "Top 5", "Top 10", "Top 20", "1st Hit", "Half", "ALL", "MRR"]},
             "mAP": float(np.mean([qm[q]["AP"] for q in qm])),
         })
     df_macro = pd.DataFrame(macro_rows)
     df_per_q = pd.DataFrame(per_q_rows)
+    df_display = df_macro.drop(columns=["Latency (s)"])
     display(
-        df_macro.style.format({
-            "Latency (s)": "{:.1f}s", "Top 1": "{:.1%}", "Top 5": "{:.1%}", "Top 10": "{:.1%}",
+        df_display.style.format({
+            "Top 1": "{:.1%}", "Top 5": "{:.1%}", "Top 10": "{:.1%}",
             "Top 20": "{:.1%}", "1st Hit": "{:.1f}", "Half": "{:.1f}", "ALL": "{:.1f}", "MRR": "{:.3f}", "mAP": "{:.3f}",
         }).highlight_max(subset=["Top 1", "Top 5", "Top 10", "MRR", "mAP"], color="#dcfce7")
     )
     fig1 = px.scatter(
         df_macro, x="Latency (s)", y="mAP", color="Family", size="Top 5", text="Method",
-        hover_data=["MRR", "Top 1", "Top 5", "Top 10", "Half"],
-        title="Speed vs. Accuracy Frontier (All 250 Vases, Macro across Q1–Q10)", height=430,
+        hover_data=["Query Time", "MRR", "Top 1", "Top 5", "Top 10", "Half"],
+        title="Speed vs. Accuracy Frontier (All 250 Vases, Q1–Q5; llm2query = 16.9s fixed LLM compile + 0.2s SQL)", height=430,
     )
     fig1.update_traces(textposition="top center")
     fig1.update_layout(yaxis=dict(range=[0, 0.92]))
@@ -1311,8 +1327,8 @@ def show_visual_arena() -> None:
 
     q_opts = "".join(f"<option value='{q}' {'selected' if q == 'q2' else ''}>{QUERIES[q]['title']}</option>" for q in qs)
     a_opts = "".join(f"<option value='{m}' {'selected' if m == 'EmbeddingGemma 2' else ''}>{m}</option>" for m in core)
-    b_opts = "".join(f"<option value='{m}' {'selected' if m == 'llm2queryKG_v2 + EmbeddingGemma 2 (RRF)' else ''}>{m}</option>" for m in core)
-    init_html = _render_static_init("q2", "EmbeddingGemma 2", "llm2queryKG_v2 + EmbeddingGemma 2 (RRF)")
+    b_opts = "".join(f"<option value='{m}' {'selected' if m == 'llm2query + EmbeddingGemma 2 (RRF)' else ''}>{m}</option>" for m in core)
+    init_html = _render_static_init("q2", "EmbeddingGemma 2", "llm2query + EmbeddingGemma 2 (RRF)")
 
     payload_json = json.dumps({"data": arena_data, "gold": gold_map, "thumbs": thumbs}, separators=(",", ":"))
     cta = _widget_cta_header(
